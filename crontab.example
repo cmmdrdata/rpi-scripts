@@ -1,0 +1,6 @@
+# Sample crontab for the Pi (user pi). Install with:  crontab -e  and paste the line below.
+#
+# Daily at 3:30 a.m.: write <video>.actors.txt for any video that doesn't have one yet.
+# flock stops a second copy starting if the previous run is still going.
+# Needs a TMDb v3 API key in ~/.tmdb_api_key (chmod 600). Never overwrites or deletes files.
+30 3 * * * flock -n /tmp/find_actors.lock /usr/bin/python3 -I /buffalo/Python/find_actors.py /buffalo/Videos >> $HOME/find_actors.log 2>&1
