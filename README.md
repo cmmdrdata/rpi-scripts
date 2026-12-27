@@ -33,3 +33,6 @@ cp cec_vlc_remote.py ~/bin/ && chmod 755 ~/bin/cec_vlc_remote.py
 mkdir -p ~/.config/systemd/user && cp cec-vlc-remote.service ~/.config/systemd/user/
 systemctl --user daemon-reload && systemctl --user enable --now cec-vlc-remote
 ```
+
+> The TV remote service now lives in the **popcorn-pi** repo (`popcorn_remote.py`), which replaced
+> `cec_vlc_remote.py` on the Pi. The copy here is kept for reference.
