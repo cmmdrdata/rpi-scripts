@@ -19,6 +19,7 @@ Waits --delay seconds between downloads; copies of the same movie reuse the one 
 fetched. Never overwrites a picture, so it can be stopped and run again any time.
 """
 import argparse
+import fcntl
 import os
 import re
 import shutil
@@ -120,6 +121,15 @@ def library_jobs(root):
 
 
 def run_library(root, delay, limit, dry_run):
+    # one library run at a time (the daily cron job and a manual run never overlap)
+    lock_path = os.path.expanduser("~/.cache/get_art.lock")
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    lock = open(lock_path, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("%s: another poster run is still going; leaving it to finish" % time.strftime("%F %T"))
+        return
     jobs = library_jobs(root)
     distinct = len({(k, i) for k, i, _ in jobs})
     print("%s: %d pictures to add, %d different movies/shows to download, about %.1f hours at %ds apart"
