@@ -167,11 +167,56 @@ def main():
             fh.write("\t".join(str(x) for x in r) + "\n")
     print("\nfull list: " + a.report)
     if a.fix_script:
-        write_fix_script(a.fix_script, a.b, groups.get("moved", []))
+        write_fix_script(a.fix_script, a.a, a.b, groups.get("moved", []), B)
 
 
-def write_fix_script(path, root_b, moved):
+def links_under(root):
+    """(link path, real target) for every link under root, files and folders."""
+    out = []
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                out.append((p, os.path.realpath(p)))
+    return out
+
+
+def plan_relinks(root_a, root_b, moved, videos_b):
+    """Links on B that point at something the moves change, and where they should point.
+    Returns (relinks, new_links): relinks = [(link, new target)], new_links = [(link, target)]
+    for links that A has where B's moved file used to be."""
+    new_of = {os.path.join(root_b, pb): os.path.join(root_b, pa) for _, pa, pb, _, _ in moved}
+    relinks = []
+    for link, real in links_under(root_b):
+        if real in new_of:                                  # a link to a moved file
+            relinks.append((link, new_of[real]))
+            continue
+        if not os.path.isdir(real) or not real.startswith(root_b + os.sep):
+            continue
+        # a link to a folder: follow it only if everything in it moved to one new folder
+        inside = [p for p in videos_b if os.path.join(root_b, p).startswith(real + os.sep)]
+        if not inside or any(os.path.join(root_b, p) not in new_of for p in inside):
+            continue
+        tops = set()
+        for p in inside:
+            old, new = os.path.join(root_b, p), new_of[os.path.join(root_b, p)]
+            rel = os.path.relpath(old, real)
+            tops.add(new[:-len(rel)].rstrip(os.sep) if new.endswith(os.sep + rel) else None)
+        if len(tops) == 1 and None not in tops:
+            relinks.append((link, tops.pop()))
+    new_links = []
+    for _, pa, pb, _, _ in moved:
+        la = os.path.join(root_a, pb)
+        if os.path.islink(la) and os.path.realpath(la) == os.path.realpath(os.path.join(root_a, pa)):
+            new_links.append((os.path.join(root_b, pb), os.path.join(root_b, pa)))
+    return relinks, new_links
+
+
+def write_fix_script(path, root_a, root_b, moved, videos_b):
     q = shlex.quote
+    relinks, new_links = plan_relinks(root_a, root_b, moved, videos_b)
+    rb = lambda p: os.path.relpath(p, root_b)
     L = ["#!/bin/bash",
          "# Moves files on %s into the folders they have on the main library." % root_b,
          "# Written by compare_libraries.py on %s: %d videos. Never overwrites." % (time.strftime("%F %T"), len(moved)),
@@ -179,8 +224,11 @@ def write_fix_script(path, root_b, moved):
          "B=%s" % q(root_b),
          'touch "$B/.write-test" 2>/dev/null && rm "$B/.write-test" || '
          '{ echo "$B is read-only: sudo mount -o remount,rw <drive> first"; exit 1; }',
-         "ok=0; skip=0",
+         "ok=0; skip=0; rl=0",
+         'broken_before=$(find "$B" -xtype l | sort)',
          "mv1() {  # from to",
+         '  # the destination is only a link to this same file: the real file replaces it',
+         '  if [ -L "$B/$2" ] && [ -e "$B/$1" ] && [ "$(readlink -f "$B/$2")" = "$(readlink -f "$B/$1")" ]; then rm "$B/$2"; fi',
          '  if [ ! -e "$B/$1" ]; then echo "gone:   $1"; skip=$((skip+1)); return 1; fi',
          '  if [ -e "$B/$2" ]; then echo "exists: $2"; skip=$((skip+1)); return 1; fi',
          '  mkdir -p "$(dirname "$B/$2")" && mv -n "$B/$1" "$B/$2" && ok=$((ok+1))',
@@ -190,11 +238,21 @@ def write_fix_script(path, root_b, moved):
          '    case "$ext" in .actors.txt|.srt|.*.srt|.sub|.idx|.ass|.ssa|.nfo) ;; *) continue ;; esac',
          '    [ -e "$B/$2$ext" ] || mv -n "$f" "$B/$2$ext"; done',
          "}",
+         "relink() {  # link new-target: point an existing link at the moved file or folder",
+         '  [ -L "$B/$1" ] && [ -e "$B/$2" ] && ln -sfnr "$B/$2" "$B/$1" && rl=$((rl+1))',
+         "}",
+         "newlink() {  # path target: a link the main library has where the file used to be",
+         '  [ -e "$B/$1" ] || [ -L "$B/$1" ] || { [ -e "$B/$2" ] && ln -sr "$B/$2" "$B/$1" && rl=$((rl+1)); }',
+         "}",
          "dirs=()", ""]
     for _, pa, pb, _, _ in sorted(moved, key=lambda r: r[1]):
         L.append("mv1 %s %s && side %s %s" % (q(pb), q(pa), q(os.path.splitext(pb)[0]),
                                                  q(os.path.splitext(pa)[0])))
         L.append("dirs+=(%s)" % q(os.path.dirname(pb)))
+    L += ["", "# links on this drive that pointed at moved files or folders (%d)" % len(relinks)]
+    L += ["relink %s %s" % (q(rb(l)), q(rb(t))) for l, t in sorted(relinks)]
+    L += ["", "# links the main library has where a moved file used to be (%d)" % len(new_links)]
+    L += ["newlink %s %s" % (q(rb(l)), q(rb(t))) for l, t in sorted(new_links)]
     L += ["",
           "# remove folders the moves left empty (only empty ones; ._ Mac files don't count)",
           'printf "%s\\0" "${dirs[@]}" | sort -zu | while IFS= read -r -d "" d; do',
@@ -203,11 +261,15 @@ def write_fix_script(path, root_b, moved):
           '    rmdir "$B/$d" 2>/dev/null || break; echo "removed empty folder: $d"; d=$(dirname "$d")',
           "  done",
           "done",
-          'echo "moved $ok, skipped $skip"']
+          'echo "moved $ok, skipped $skip, links fixed or added $rl"',
+          'newly_broken=$(comm -13 <(echo "$broken_before") <(find "$B" -xtype l | sort))',
+          '[ -n "$newly_broken" ] && { echo "links now pointing at nothing:"; echo "$newly_broken" | sed "s#^$B/#  #"; }',
+          'true']
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(L) + "\n")
     os.chmod(path, 0o755)
-    print("move script (%d videos): %s" % (len(moved), path))
+    print("move script (%d videos, %d links to repoint, %d links to add): %s"
+          % (len(moved), len(relinks), len(new_links), path))
 
 
 if __name__ == "__main__":
