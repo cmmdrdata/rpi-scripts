@@ -7,13 +7,19 @@ up on TMDb (The Movie Database) and write the cast to "<video name>.actors.txt":
 
     # Actors: Napoleon Dynamite (2004) - TMDb movie/8193
     # Video: Napoleon.Dynamite.2004.1080p.BrRip.x264.YIFY.mp4
+    # Director: Jared Hess
     Jon Heder (as Napoleon Dynamite)
     ...
 
-It never deletes or overwrites anything. Videos it can't match confidently are
+"# Director: (none on TMDb)" marks a file whose director TMDb doesn't know.
+
+--add-directors goes through existing cast files instead and adds the "# Director:"
+line to those that lack it, using the TMDb id in their first line; the cast lines
+are kept exactly as they are. Otherwise it never deletes or overwrites anything. Videos it can't match confidently are
 listed in ~/actors_unmatched.txt and retried after RETRY_DAYS days.
 
 Usage:  find_actors.py /buffalo/Videos [--dry-run] [--limit N] [--retry-skipped]
+        find_actors.py /buffalo/Videos --add-directors [--dry-run] [--limit N]
 API key: ~/.tmdb_api_key (TMDb v3 key, or a v4 read token).
 """
 import argparse
@@ -222,8 +228,24 @@ def cast_lines(cast):
     return out
 
 
+NO_DIRECTOR = "(none on TMDb)"
+
+
+def director_names(crew):
+    out = []
+    for c in crew or []:
+        n = (c.get("name") or "").strip()
+        if c.get("job") == "Director" and n and n not in out:
+            out.append(n)
+    return out
+
+
+def director_line(names):
+    return "# Director: " + (", ".join(names) if names else NO_DIRECTOR)
+
+
 def lookup(db, path):
-    """(header, lines) or (None, reason)."""
+    """(header, lines, directors) or (None, reason, None)."""
     reason = None
     for title, year, ep in candidates(path):
         if ep:
@@ -236,13 +258,15 @@ def lookup(db, path):
             cr = db.get("/tv/%d/season/%d/episode/%d/credits" % (show["id"], s, e))
             if cr and (cr.get("cast") or cr.get("guest_stars")):
                 lines = cast_lines((cr.get("cast") or []) + (cr.get("guest_stars") or []))
+                dirs = director_names(cr.get("crew"))
                 what = "S%02dE%02d - episode cast incl. guest stars" % (s, e)
             else:
                 cr = db.get("/tv/%d/aggregate_credits" % show["id"]) or {}
                 lines = cast_lines(cr.get("cast") or [])
+                dirs = []                       # a whole series has no single director
                 what = "S%02dE%02d - series cast (no episode cast on TMDb)" % (s, e)
             if lines:
-                return ("%s (%s) %s - TMDb tv/%d" % (show["name"], sy, what, show["id"]), lines)
+                return ("%s (%s) %s - TMDb tv/%d" % (show["name"], sy, what, show["id"]), lines, dirs)
             reason = "no cast on TMDb for '%s'" % show["name"]
             continue
         mv = find_movie(db, title, year)
@@ -253,9 +277,87 @@ def lookup(db, path):
         lines = cast_lines(cr.get("cast") or [])
         if lines:
             my = (mv.get("release_date") or "")[:4]
-            return ("%s (%s) - TMDb movie/%d" % (mv["title"], my, mv["id"]), lines)
+            return ("%s (%s) - TMDb movie/%d" % (mv["title"], my, mv["id"]), lines,
+                    director_names(cr.get("crew")))
         reason = "no cast on TMDb for '%s'" % mv["title"]
-    return None, reason or "couldn't read a title from the name"
+    return None, reason or "couldn't read a title from the name", None
+
+
+def header_directors(db, header):
+    """Directors for an existing cast file, from the TMDb id in its first line.
+    None if the line can't be read."""
+    m = re.search(r"TMDb movie/(\d+)", header)
+    if m:
+        cr = db.get("/movie/%s/credits" % m.group(1)) or {}
+        return director_names(cr.get("crew"))
+    m = re.search(r"S(\d+)E(\d+) - (episode|series) cast.* - TMDb tv/(\d+)", header)
+    if m:
+        if m.group(3) == "series":
+            return []
+        cr = db.get("/tv/%s/season/%d/episode/%d/credits"
+                    % (m.group(4), int(m.group(1)), int(m.group(2)))) or {}
+        return director_names(cr.get("crew"))
+    return None
+
+
+def add_directors(db, root, dry_run, limit):
+    """Add the '# Director:' line to existing cast files that lack it."""
+    done = skipped = errors = had = looked = 0
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            if not f.endswith(".actors.txt") or f.startswith(".") or os.path.islink(p):
+                continue
+            try:
+                with open(p, encoding="utf-8") as fh:
+                    lines = fh.read().split("\n")
+            except (OSError, UnicodeDecodeError) as e:
+                errors += 1
+                log("[error] can't read %s: %s" % (p, e))
+                continue
+            if any(l.startswith("# Director:") for l in lines):
+                had += 1
+                continue
+            if limit and looked >= limit:
+                break
+            looked += 1
+            try:
+                names = header_directors(db, lines[0])
+            except Exception as e:
+                log("[error] TMDb lookup failed (%s); stopping this run" % e)
+                errors += 1
+                return done, skipped, errors, had
+            if names is None:
+                skipped += 1
+                log("[skip]  %s  (no TMDb id in its first line)" % p)
+                continue
+            at = 2 if len(lines) > 1 and lines[1].startswith("# Video:") else 1
+            new = lines[:at] + [director_line(names)] + lines[at:]
+            if dry_run:
+                log("[would add] %s  %s" % (p, director_line(names)))
+                done += 1
+                continue
+            tmp = os.path.join(d, ".%s.tmp" % f)
+            try:
+                st = os.stat(p)
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(new))
+                os.chmod(tmp, st.st_mode & 0o7777)
+                os.utime(tmp, (st.st_atime, st.st_mtime))      # keep the file's date
+                os.replace(tmp, p)
+                done += 1
+            except OSError as e:
+                errors += 1
+                log("[error] can't update %s: %s" % (p, e.strerror or e))
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        else:
+            continue
+        break
+    return done, skipped, errors, had
 
 
 # ---------------------------------------------------------------- files
@@ -309,6 +411,8 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="look up, but write nothing")
     ap.add_argument("--limit", type=int, default=0, help="stop after N lookups")
     ap.add_argument("--retry-skipped", action="store_true", help="retry unmatched now")
+    ap.add_argument("--add-directors", action="store_true",
+                    help="add the director line to existing cast files instead")
     a = ap.parse_args()
 
     try:
@@ -320,6 +424,12 @@ def main():
     now = time.time()
     wrote = skipped = errors = looked = already = 0
     log("%s start: %s%s" % (time.strftime("%F %T"), a.root, " (dry run)" if a.dry_run else ""))
+    if a.add_directors:
+        done, skipped, errors, had = add_directors(db, a.root, a.dry_run, a.limit)
+        log("%s done: director line %s %d, no TMDb id %d, errors %d, already had it %d"
+            % (time.strftime("%F %T"), "would add to" if a.dry_run else "added to",
+               done, skipped, errors, had))
+        return
 
     for v in videos(a.root):
         dest = out_path(v)
@@ -333,7 +443,7 @@ def main():
             break
         looked += 1
         try:
-            header, res = lookup(db, v)
+            header, res, dirs = lookup(db, v)
         except Exception as e:                  # network trouble: stop, try again tomorrow
             log("[error] TMDb lookup failed (%s); stopping this run" % e)
             errors += 1
@@ -346,7 +456,8 @@ def main():
                 with open(UNMATCHED, "a", encoding="utf-8") as fh:
                     fh.write("%s\t(%s)\n" % (v, res))
             continue
-        text = "# Actors: %s\n# Video: %s\n%s\n" % (header, os.path.basename(v), "\n".join(res))
+        text = "# Actors: %s\n# Video: %s\n%s\n%s\n" % (header, os.path.basename(v),
+                                                  director_line(dirs), "\n".join(res))
         if a.dry_run:
             log("[would write] %s  (%d actors; %s)" % (dest, len(res), header))
             continue
