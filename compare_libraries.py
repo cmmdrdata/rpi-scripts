@@ -17,10 +17,16 @@ last MB of each matched pair, to catch copies that are the right size but damage
 Only reads: it never changes, moves or deletes anything. Links are not counted, since
 they point at a movie that is counted where it really is.
 The full list goes to the report file (tab-separated, opens in a spreadsheet).
+
+--fix-script FILE writes a bash script (it runs nothing itself) that moves each "moved"
+file on B to the folder it has on A, taking A as correct, along with files next to it
+that share its name (.actors.txt, .srt, .nfo ...). Read it, then run it with sudo after
+making B writable. It never overwrites: a move whose target exists is skipped.
 """
 import argparse
 import collections
 import os
+import shlex
 import sys
 import time
 
@@ -68,6 +74,8 @@ def main():
     ap.add_argument("--report", default=os.path.expanduser("~/compare_report.tsv"))
     ap.add_argument("--check", action="store_true", help="also compare first/last MB of pairs")
     ap.add_argument("--show", type=int, default=15, help="examples to print per group")
+    ap.add_argument("--fix-script", metavar="FILE",
+                    help="write a bash script that moves B's 'moved' files to A's folders")
     a = ap.parse_args()
     for r in (a.a, a.b):
         if not os.path.isdir(r):
@@ -158,6 +166,48 @@ def main():
         for r in sorted(rows, key=lambda r: (order.index(r[0]), r[1] or r[2])):
             fh.write("\t".join(str(x) for x in r) + "\n")
     print("\nfull list: " + a.report)
+    if a.fix_script:
+        write_fix_script(a.fix_script, a.b, groups.get("moved", []))
+
+
+def write_fix_script(path, root_b, moved):
+    q = shlex.quote
+    L = ["#!/bin/bash",
+         "# Moves files on %s into the folders they have on the main library." % root_b,
+         "# Written by compare_libraries.py on %s: %d videos. Never overwrites." % (time.strftime("%F %T"), len(moved)),
+         "set -u",
+         "B=%s" % q(root_b),
+         'touch "$B/.write-test" 2>/dev/null && rm "$B/.write-test" || '
+         '{ echo "$B is read-only: sudo mount -o remount,rw <drive> first"; exit 1; }',
+         "ok=0; skip=0",
+         "mv1() {  # from to",
+         '  if [ ! -e "$B/$1" ]; then echo "gone:   $1"; skip=$((skip+1)); return 1; fi',
+         '  if [ -e "$B/$2" ]; then echo "exists: $2"; skip=$((skip+1)); return 1; fi',
+         '  mkdir -p "$(dirname "$B/$2")" && mv -n "$B/$1" "$B/$2" && ok=$((ok+1))',
+         "}",
+         "side() {  # from-stem to-stem: files next to the video sharing its name",
+         '  for f in "$B/$1".*; do [ -e "$f" ] || continue; ext=${f#"$B/$1"}',
+         '    case "$ext" in .actors.txt|.srt|.*.srt|.sub|.idx|.ass|.ssa|.nfo) ;; *) continue ;; esac',
+         '    [ -e "$B/$2$ext" ] || mv -n "$f" "$B/$2$ext"; done',
+         "}",
+         "dirs=()", ""]
+    for _, pa, pb, _, _ in sorted(moved, key=lambda r: r[1]):
+        L.append("mv1 %s %s && side %s %s" % (q(pb), q(pa), q(os.path.splitext(pb)[0]),
+                                                 q(os.path.splitext(pa)[0])))
+        L.append("dirs+=(%s)" % q(os.path.dirname(pb)))
+    L += ["",
+          "# remove folders the moves left empty (only empty ones; ._ Mac files don't count)",
+          'printf "%s\\0" "${dirs[@]}" | sort -zu | while IFS= read -r -d "" d; do',
+          '  while [ -n "$d" ] && [ "$d" != "." ] && [ -d "$B/$d" ]; do',
+          '    find "$B/$d" -maxdepth 1 -name "._*" -type f -size -8k -delete 2>/dev/null',
+          '    rmdir "$B/$d" 2>/dev/null || break; echo "removed empty folder: $d"; d=$(dirname "$d")',
+          "  done",
+          "done",
+          'echo "moved $ok, skipped $skip"']
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(L) + "\n")
+    os.chmod(path, 0o755)
+    print("move script (%d videos): %s" % (len(moved), path))
 
 
 if __name__ == "__main__":
