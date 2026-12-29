@@ -183,8 +183,30 @@ def candidates(path):
 
 
 # ---------------------------------------------------------------- matching
+ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+
+
+def sequel(s):
+    """The sequel number written in a normalised title: 'rocky iv' -> 4, 'jaws 3 d' -> 3,
+    'back to the future part ii' -> 2; None if it has none ('rocky balboa').
+    Numbers after 'season', 'volume', 'episode', 'disc' or 'cd' don't count."""
+    w = s.split()
+    for prev, tok in zip(w, w[1:]):
+        if prev in ("season", "volume", "vol", "episode", "ep", "disc", "cd"):
+            continue
+        if tok in ROMAN:
+            return ROMAN[tok]
+        if tok.isdigit() and len(tok) == 1:
+            return int(tok)
+    return None
+
+
 def score(query, year, title, date):
     q, t = norm(query), norm(title)
+    # "Rocky I" is not "Rocky IV", "Drunken Master II" is not "Drunken Master III"
+    sq, st = sequel(q), sequel(t)
+    if sq is not None and st is not None and sq != st:
+        return 0.0
     r = difflib.SequenceMatcher(None, q, t).ratio()
     # "Borat Subsequent Moviefilm" vs "Borat Subsequent Moviefilm: Delivery of ..."
     short, long_ = sorted((q, t), key=len)

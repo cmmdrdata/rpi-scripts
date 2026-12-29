@@ -1,0 +1,13 @@
+/lost+found/
+/.Trash-1000/
+/.bitcoin/
+/bitcoin/
+/blocks/
+/chainstate/
+/peers.dat
+/debug.log
+/banlist.json
+/settings.json
+/bitcoind.pid
+/.cookie
+/.lock

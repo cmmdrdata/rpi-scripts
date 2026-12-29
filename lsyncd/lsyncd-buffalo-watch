@@ -1,0 +1,13 @@
+#!/bin/sh
+# lsyncd-buffalo-watch: run every minute. If the set of mounted backup drives has changed
+# since lsyncd started (a drive was plugged in or removed), restart lsyncd so it picks that up.
+systemctl is-active -q lsyncd-buffalo || exit 0          # stopped on purpose, or retrying by itself
+now=""
+for t in expansion backuphub; do
+    mountpoint -q /mnt/$t && [ -d /mnt/$t/Videos ] && now="$now$t "
+done
+was="$(tr '\n' ' ' < /run/lsyncd-buffalo/targets 2>/dev/null)"
+if [ "$now" != "$was" ]; then
+    logger -t lsyncd-buffalo-watch "backup drives changed (was: ${was:-none}; now: ${now:-none}), restarting lsyncd"
+    systemctl restart lsyncd-buffalo
+fi

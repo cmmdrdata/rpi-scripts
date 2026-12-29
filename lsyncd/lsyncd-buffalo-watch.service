@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart lsyncd if a backup drive was plugged in or removed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lsyncd-buffalo-watch

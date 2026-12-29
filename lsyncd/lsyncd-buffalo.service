@@ -1,0 +1,19 @@
+[Unit]
+Description=Keep the backup drives in step with /buffalo (lsyncd)
+# /buffalo is required; the backups are optional (any one of them is enough)
+RequiresMountsFor=/buffalo
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/sbin/lsyncd-buffalo-prep
+ExecStart=/usr/bin/lsyncd /run/lsyncd-buffalo/lsyncd.conf.lua
+ExecStopPost=/bin/sh -c 'sync; for t in expansion backuphub; do mountpoint -q /mnt/$t && mount -o remount,ro /mnt/$t; done; true'
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
