@@ -15,10 +15,19 @@ up on TMDb (The Movie Database) and write the cast to "<video name>.actors.txt":
 
 --add-directors goes through existing cast files instead and adds the "# Director:"
 line to those that lack it, using the TMDb id in their first line; the cast lines
-are kept exactly as they are. Otherwise it never deletes or overwrites anything. Videos it can't match confidently are
-listed in ~/actors_unmatched.txt and retried after RETRY_DAYS days.
+are kept exactly as they are. It never overwrites a cast file. Videos it can't match
+confidently are listed in ~/actors_unmatched.txt and retried after RETRY_DAYS days.
 
-Usage:  find_actors.py /buffalo/Videos [--dry-run] [--limit N] [--retry-skipped]
+Each run first removes orphaned cast files: ones whose video (same name, or the file named
+on their "# Video:" line) is no longer in the folder. If more than 50 look orphaned (say a
+drive is half-mounted), it removes none and says so. --no-cleanup skips this step;
+--dry-run only lists them. Removals are listed in ~/orphans_removed.txt.
+
+Usage:  find_actors.py /buffalo/Videos [--dry-run] [--limit N] [--retry-skipped] [--no-cleanup]
+        find_actors.py --ignore VIDEO             (never look this video up; listed in
+                                                   ~/actors_ignore.txt)
+        find_actors.py --set VIDEO movie/9506     (or tv/ID: fix a wrong or missing match by hand;
+                                                   replaces that video's cast file)
         find_actors.py /buffalo/Videos --add-directors [--dry-run] [--limit N]
 API key: ~/.tmdb_api_key (TMDb v3 key, or a v4 read token).
 """
@@ -43,6 +52,9 @@ KEY_FILE = os.path.join(HOME, ".tmdb_api_key")
 UNMATCHED = os.path.join(HOME, "actors_unmatched.txt")
 STATE = os.path.join(HOME, ".cache", "find_actors", "skipped.json")
 RETRY_DAYS = 30
+IGNORE = os.path.join(HOME, "actors_ignore.txt")      # videos never to look up, one path a line
+ORPHAN_LOG = os.path.join(HOME, "orphans_removed.txt")
+MAX_CLEAN = 50                       # more orphans than this looks like a mount problem
 MIN_SIZE = 20 * 1024 * 1024          # ignore clips/samples under 20 MB
 API = "https://api.themoviedb.org/3"
 
@@ -189,6 +201,10 @@ def score(query, year, title, date):
 def best_match(results, query, year, title_keys, date_key, need):
     best, best_s = None, 0.0
     for res in results[:10]:
+        # a placeholder entry (no release date, no votes) is never the real film or show;
+        # misspelled titles like "Anger Managment" otherwise match one exactly
+        if not res.get(date_key) and not res.get("vote_count"):
+            continue
         s = max(score(query, year, res.get(k) or "", res.get(date_key) or "") for k in title_keys)
         if s > best_s:
             best, best_s = res, s
@@ -374,6 +390,52 @@ def videos(root):
                     pass
 
 
+def orphan_cast_files(root):
+    """Cast files whose video is no longer next to them."""
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        stems = {os.path.splitext(f)[0] for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT}
+        for f in sorted(files):
+            p = os.path.join(d, f)
+            if not f.endswith(".actors.txt") or f.startswith(".") or os.path.islink(p):
+                continue
+            if f[:-len(".actors.txt")] in stems:
+                continue
+            try:                                   # the "# Video:" line may name it differently
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    named = [l[len("# Video:"):].strip() for l in (fh.readline(), fh.readline())
+                             if l.startswith("# Video:")]
+            except OSError:
+                continue
+            if named and named[0] in files:
+                continue
+            yield p
+
+
+def clean_orphans(root, dry_run):
+    if not os.path.isdir(root):
+        log("%s isn't there; skipping orphan clean-up" % root)
+        return
+    orphans = list(orphan_cast_files(root))
+    if len(orphans) > MAX_CLEAN:
+        log("%s: %d cast files look orphaned, more than %d; removing none (is a drive missing?)"
+            % (time.strftime("%F %T"), len(orphans), MAX_CLEAN))
+        return
+    for p in orphans:
+        if dry_run:
+            log("[would remove orphan] %s" % p)
+            continue
+        try:
+            os.remove(p)
+            log("[removed orphan] %s" % p)
+            with open(ORPHAN_LOG, "a", encoding="utf-8") as fh:
+                fh.write("%s\tremoved\t%s\tfind_actors.py\n" % (time.strftime("%F %T"), p))
+        except OSError as e:
+            log("[error] can't remove %s: %s" % (p, e.strerror or e))
+    log("%s: orphaned cast files %s: %d" % (time.strftime("%F %T"),
+        "found" if dry_run else "removed", len(orphans)))
+
+
 def out_path(video):
     return os.path.splitext(video)[0] + ".actors.txt"
 
@@ -405,12 +467,59 @@ def save_state(st):
     os.replace(tmp, STATE)
 
 
+def ignored():
+    try:
+        return {l.rstrip("\n") for l in open(IGNORE, encoding="utf-8") if l.strip()}
+    except OSError:
+        return set()
+
+
+def set_by_hand(db, video, ref):
+    """Write a video's cast file from a TMDb id given by hand (replaces the old one)."""
+    m = re.fullmatch(r"(movie|tv)/(\d+)", ref.strip())
+    if not m or not os.path.isfile(video):
+        sys.exit("usage: --set VIDEO movie/ID (or tv/ID); VIDEO must be a video file")
+    kind, i = m.group(1), int(m.group(2))
+    info = db.get("/%s/%d" % (kind, i))
+    if not info:
+        sys.exit("TMDb has no %s/%d" % (kind, i))
+    if kind == "movie":
+        cr = db.get("/movie/%d/credits" % i) or {}
+        name, date, dirs = info.get("title"), info.get("release_date") or "", director_names(cr.get("crew"))
+    else:
+        cr = db.get("/tv/%d/aggregate_credits" % i) or {}
+        name, date, dirs = info.get("name"), info.get("first_air_date") or "", []
+    lines = cast_lines(cr.get("cast") or [])
+    if not lines:
+        sys.exit("TMDb has no cast for %s (%s/%d)" % (name, kind, i))
+    header = "%s (%s) - TMDb %s/%d" % (name, date[:4], kind, i)
+    dest = out_path(video)
+    old = None
+    if os.path.exists(dest):
+        with open(dest, encoding="utf-8", errors="replace") as fh:
+            old = fh.readline().strip()
+    tmp = os.path.join(os.path.dirname(dest), ".%s.tmp" % os.path.basename(dest))
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("# Actors: %s\n# Video: %s\n%s\n%s\n" % (header, os.path.basename(video),
+                                                       director_line(dirs), "\n".join(lines)))
+    os.replace(tmp, dest)
+    st = load_state()
+    if st.pop(video, None) is not None:
+        save_state(st)
+    log("%s [set by hand] %s  (%d actors; %s)%s" % (time.strftime("%F %T"), dest, len(lines), header,
+        "\n          replaced: %s" % old if old else ""))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("root")
+    ap.add_argument("root", nargs="?")
+    ap.add_argument("--ignore", metavar="VIDEO", help="never look this video up")
+    ap.add_argument("--set", nargs=2, metavar=("VIDEO", "KIND/ID"),
+                    help="write VIDEO's cast file from this TMDb id, e.g. movie/9506")
     ap.add_argument("--dry-run", action="store_true", help="look up, but write nothing")
     ap.add_argument("--limit", type=int, default=0, help="stop after N lookups")
     ap.add_argument("--retry-skipped", action="store_true", help="retry unmatched now")
+    ap.add_argument("--no-cleanup", action="store_true", help="don't remove orphaned cast files")
     ap.add_argument("--add-directors", action="store_true",
                     help="add the director line to existing cast files instead")
     a = ap.parse_args()
@@ -420,6 +529,18 @@ def main():
     except OSError:
         sys.exit("No TMDb key in " + KEY_FILE)
     db = TMDb(key)
+    if a.set:
+        set_by_hand(db, a.set[0], a.set[1])
+        return
+    if a.ignore:
+        v = os.path.abspath(a.ignore)
+        if v not in ignored():
+            with open(IGNORE, "a", encoding="utf-8") as fh:
+                fh.write(v + "\n")
+        log("%s [ignore] %s will never be looked up" % (time.strftime("%F %T"), v))
+        return
+    if not a.root:
+        ap.error("give the library folder, e.g. /buffalo/Videos")
     state = load_state()
     now = time.time()
     wrote = skipped = errors = looked = already = 0
@@ -431,7 +552,12 @@ def main():
                done, skipped, errors, had))
         return
 
+    if not a.no_cleanup:
+        clean_orphans(a.root, a.dry_run)
+    skip = ignored()
     for v in videos(a.root):
+        if v in skip:
+            continue
         dest = out_path(v)
         if os.path.exists(dest):
             already += 1

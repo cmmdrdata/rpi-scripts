@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""get_art.py - find a movie's poster and title art (logo) on TMDb.
+"""find_art.py - find a movie's poster and title art (logo) on TMDb.
 
-    python3 get_art.py "Inception"
-    python3 get_art.py "Rear Window" 1954
-    python3 get_art.py "Rear Window" 1954 --save "/buffalo/Videos/ Browse/Rear Window (1954)"
+    python3 find_art.py "Inception"
+    python3 find_art.py "Rear Window" 1954
+    python3 find_art.py "Rear Window" 1954 --save "/buffalo/Videos/ Browse/Rear Window (1954)"
 
 --save downloads the poster as poster.jpg into that folder (never overwrites one that's
 there), where Popcorn Pi shows it.
@@ -11,12 +11,17 @@ there), where Popcorn Pi shows it.
 Library mode: a poster for every video that has a cast file from find_actors.py (it holds
 the TMDb id, so no searching) and no picture yet:
 
-    python3 get_art.py --library /buffalo/Videos [--delay 60] [--limit N] [--dry-run]
+    python3 find_art.py --library /buffalo/Videos [--delay 60] [--limit N] [--dry-run]
 
   movies  -> "<video name>.jpg" next to the video (safe in folders holding many movies)
   TV      -> one poster.jpg in a folder whose videos are all from that show
 Waits --delay seconds between downloads; copies of the same movie reuse the one already
 fetched. Never overwrites a picture, so it can be stopped and run again any time.
+
+Each library run first removes orphaned posters: pictures this script made (listed in
+~/.cache/find_art/made.txt) whose video is gone. Pictures it didn't make are never touched.
+If more than 50 look orphaned (say a drive is half-mounted), it removes none and says so.
+--no-cleanup skips this step; --dry-run only lists them. Removals: ~/orphans_removed.txt
 """
 import argparse
 import fcntl
@@ -85,6 +90,8 @@ def get_tv_poster(tv_id, language="en", size="w780"):
 
 
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
+VIDEO_EXT = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts",
+             ".webm", ".flv", ".divx", ".3gp", ".ogv", ".vob"}
 SKIP_DIRS = {"backups", "lost+found", "@eaDir", "sample", "samples", "featurettes", "extras"}
 
 
@@ -94,12 +101,15 @@ def library_jobs(root):
     for d, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
         low = {f.lower() for f in files}
+        videos = {os.path.splitext(f)[0] for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT}
         has_img = lambda stem: any(stem.lower() + e in low for e in IMAGE_EXT)
         has_folder_img = any(b + e in low for b in ("poster", "folder", "cover") for e in IMAGE_EXT)
         here = []
         for f in sorted(files):
             p = os.path.join(d, f)
             if not f.endswith(".actors.txt") or f.startswith(".") or os.path.islink(p):
+                continue
+            if f[:-len(".actors.txt")] not in videos:       # cast file left behind by a removed video
                 continue
             try:
                 with open(p, encoding="utf-8", errors="replace") as fh:
@@ -120,9 +130,85 @@ def library_jobs(root):
     return jobs
 
 
-def run_library(root, delay, limit, dry_run):
+MADE = os.path.expanduser("~/.cache/find_art/made.txt")       # every picture this script saved
+ORPHAN_LOG = os.path.expanduser("~/orphans_removed.txt")
+MAX_CLEAN = 50                                                # more than this looks like a mount problem
+
+
+def record(dest):
+    os.makedirs(os.path.dirname(MADE), exist_ok=True)
+    with open(MADE, "a", encoding="utf-8") as fh:
+        fh.write(dest + "\n")
+
+
+def made_pictures():
+    """Pictures this script made: those in MADE plus every [saved]/[copied] line in ~/find_art.log."""
+    found = []
+    for logname in ("~/find_art.log", "~/get_art.log"):      # get_art.log: this script's old name
+        try:
+            for line in open(os.path.expanduser(logname), encoding="utf-8", errors="replace"):
+                m = re.match(r"\[(saved|copied)\] (.+)$", line.rstrip("\n"))
+                if m:
+                    found.append(m.group(2))
+        except OSError:
+            pass
+    try:
+        found += [l.rstrip("\n") for l in open(MADE, encoding="utf-8") if l.strip()]
+    except OSError:
+        pass
+    return list(dict.fromkeys(found))
+
+
+def is_orphan(pic):
+    """True if the video this picture belongs to is gone."""
+    d, name = os.path.split(pic)
+    try:
+        files = os.listdir(d)
+    except OSError:
+        return False                                          # folder unreadable: leave it
+    vids = [f for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT]
+    if name == "poster.jpg":                                  # a TV show's folder poster
+        return not vids
+    stem = os.path.splitext(name)[0]
+    return not any(os.path.splitext(f)[0] == stem for f in vids)
+
+
+def clean_orphans(root, dry_run):
+    if not os.path.isdir(root):
+        print("%s: %s isn't there; skipping orphan clean-up" % (time.strftime("%F %T"), root))
+        return
+    root = os.path.abspath(root) + os.sep
+    pics = made_pictures()
+    keep = [p for p in pics if os.path.exists(p)]             # forget ones already gone
+    orphans = [p for p in keep if p.startswith(root) and is_orphan(p)]
+    if len(orphans) > MAX_CLEAN:
+        print("%s: %d posters look orphaned, more than %d; removing none (is a drive missing?)"
+              % (time.strftime("%F %T"), len(orphans), MAX_CLEAN), flush=True)
+        return
+    for p in orphans:
+        if dry_run:
+            print("[would remove orphan] %s" % p)
+            continue
+        try:
+            os.remove(p)
+            print("[removed orphan] %s" % p, flush=True)
+            with open(ORPHAN_LOG, "a", encoding="utf-8") as fh:
+                fh.write("%s\tremoved\t%s\tfind_art.py\n" % (time.strftime("%F %T"), p))
+        except OSError as e:
+            print("[error] can't remove %s: %s" % (p, e), flush=True)
+    if not dry_run:
+        gone = set(orphans)
+        os.makedirs(os.path.dirname(MADE), exist_ok=True)
+        with open(MADE + ".tmp", "w", encoding="utf-8") as fh:
+            fh.writelines(p + "\n" for p in keep if p not in gone)
+        os.replace(MADE + ".tmp", MADE)
+    print("%s: orphaned posters %s: %d" % (time.strftime("%F %T"),
+          "found" if dry_run else "removed", len(orphans)), flush=True)
+
+
+def run_library(root, delay, limit, dry_run, cleanup=True):
     # one library run at a time (the daily cron job and a manual run never overlap)
-    lock_path = os.path.expanduser("~/.cache/get_art.lock")
+    lock_path = os.path.expanduser("~/.cache/find_art.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     lock = open(lock_path, "w")
     try:
@@ -130,6 +216,8 @@ def run_library(root, delay, limit, dry_run):
     except BlockingIOError:
         print("%s: another poster run is still going; leaving it to finish" % time.strftime("%F %T"))
         return
+    if cleanup:
+        clean_orphans(root, dry_run)
     jobs = library_jobs(root)
     distinct = len({(k, i) for k, i, _ in jobs})
     print("%s: %d pictures to add, %d different movies/shows to download, about %.1f hours at %ds apart"
@@ -142,12 +230,16 @@ def run_library(root, delay, limit, dry_run):
         if dry_run:
             print("[would save] %s  (TMDb %s/%s)" % (dest, kind, i))
             continue
-        if key in got:                              # a copy of one already fetched: no wait
+        if key in got and (got[key] is None or os.path.exists(got[key])):   # a copy of one already fetched
             if got[key]:
-                shutil.copyfile(got[key], dest + ".part")
-                os.replace(dest + ".part", dest)
-                done += 1
-                print("[copied] %s" % dest, flush=True)
+                try:
+                    shutil.copyfile(got[key], dest + ".part")
+                    os.replace(dest + ".part", dest)
+                    record(dest)
+                    done += 1
+                    print("[copied] %s" % dest, flush=True)
+                except OSError as e:
+                    print("[error] %s: %s" % (dest, e), flush=True)
             continue
         if limit and downloads >= limit:
             break
@@ -162,6 +254,7 @@ def run_library(root, delay, limit, dry_run):
                 continue
             save(url, os.path.dirname(dest), os.path.basename(dest))
             got[key] = dest
+            record(dest)
             done += 1
             print("[saved] %s" % dest, flush=True)
         except Exception as e:                      # network trouble: note it, carry on
@@ -198,9 +291,10 @@ if __name__ == "__main__":
     ap.add_argument("--delay", type=int, default=60, help="seconds between downloads (library)")
     ap.add_argument("--limit", type=int, default=0, help="stop after N downloads (library)")
     ap.add_argument("--dry-run", action="store_true", help="list what it would save (library)")
+    ap.add_argument("--no-cleanup", action="store_true", help="don't remove orphaned posters (library)")
     a = ap.parse_args()
     if a.library:
-        run_library(a.library, a.delay, a.limit, a.dry_run)
+        run_library(a.library, a.delay, a.limit, a.dry_run, cleanup=not a.no_cleanup)
         raise SystemExit
 
     movie = find_movie(a.title, a.year)
