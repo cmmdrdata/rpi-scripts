@@ -5,5 +5,5 @@
 # Needs a TMDb v3 API key in ~/.tmdb_api_key (chmod 600). Never overwrites or deletes files.
 30 3 * * * flock -n /tmp/find_actors.lock /usr/bin/python3 -I /buffalo/Python/find_actors.py /buffalo/Videos >> $HOME/find_actors.log 2>&1
 
-# posters for new movies (get_art.py); skips if a poster run is already going
-0 5 * * * pgrep -f "[g]et_art.py --library" >/dev/null || /usr/bin/python3 -I /buffalo/Python/get_art.py --library /buffalo/Videos --delay 60 >> $HOME/get_art.log 2>&1
+# posters for new movies (find_art.py); skips if a poster run is already going
+0 5 * * * /usr/bin/python3 -I /buffalo/Python/find_art.py --library /buffalo/Videos --delay 60 >> $HOME/find_art.log 2>&1
