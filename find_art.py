@@ -32,6 +32,13 @@ import time
 
 import requests
 
+try:                                   # screenshot-sheet check (needs Pillow); same folder
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from sheet_detect import is_sheet
+except ImportError:
+    is_sheet = None
+
 API = "https://api.themoviedb.org/3"
 IMG = "https://image.tmdb.org/t/p/"
 KEY = open(os.path.expanduser("~/.tmdb_api_key")).read().strip()
@@ -95,9 +102,49 @@ VIDEO_EXT = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".wmv", ".mpg", ".mpeg", ".
 SKIP_DIRS = {"homemovies", "backups", "lost+found", "@eadir", "sample", "samples", "featurettes", "extras"}
 
 
+SHEETS = os.path.expanduser("~/.cache/find_art/sheets.json")     # verdicts, by path+size+mtime
+SHEET_LOG = os.path.expanduser("~/find_art_sheets.txt")
+MAX_SHEETS = 30                        # renamed out of the way per run, at most
+
+
+def sheet_verdicts():
+    try:
+        import json
+        with open(SHEETS) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_verdicts(v):
+    import json
+    tmp = SHEETS + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(v, fh)
+    os.replace(tmp, SHEETS)
+
+
+def looks_like_sheet(path, verdicts):
+    """True if the picture is a grid of screenshots that came with a download."""
+    if is_sheet is None:
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    k = "%s|%d|%d" % (path, st.st_size, int(st.st_mtime))
+    if k not in verdicts:
+        verdicts[k] = bool(is_sheet(path)[0])
+    return verdicts[k]
+
+
 def library_jobs(root):
-    """(kind, tmdb id, destination) for every video with a cast file and no picture."""
+    """(kind, tmdb id, destination, sheet) for every video with a cast file and no picture.
+    sheet: a screenshot sheet named like the video (from the download) that the real
+    poster replaces; it's renamed to <name>.screens.jpg, not deleted."""
     jobs = []
+    verdicts = sheet_verdicts()
+    made = set(made_pictures())
     for d, dirs, files in os.walk(root, followlinks=False):
         dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         low = {f.lower() for f in files}
@@ -122,11 +169,22 @@ def library_jobs(root):
         tv_ids = {i for k, i, _ in here if k == "tv"}
         one_show = len(tv_ids) == 1 and all(k == "tv" for k, _, _ in here)
         if one_show and not has_folder_img and not any(has_img(st) for _, _, st in here):
-            jobs.append(("tv", here[0][1], os.path.join(d, "poster.jpg")))
+            jobs.append(("tv", here[0][1], os.path.join(d, "poster.jpg"), None))
             continue
         for kind, i, stem in here:
-            if not has_img(stem) and not (kind == "tv" and has_folder_img):
-                jobs.append((kind, i, os.path.join(d, stem + ".jpg")))
+            if kind == "tv" and has_folder_img:
+                continue
+            if not has_img(stem):
+                jobs.append((kind, i, os.path.join(d, stem + ".jpg"), None))
+                continue
+            own = [f for f in files if f.lower() in {stem.lower() + e for e in IMAGE_EXT}]
+            if kind == "movie" and own and os.path.join(d, own[0]) not in made \
+                    and looks_like_sheet(os.path.join(d, own[0]), verdicts):
+                jobs.append((kind, i, os.path.join(d, stem + ".jpg"), os.path.join(d, own[0])))
+    try:
+        save_verdicts(verdicts)
+    except OSError:
+        pass
     return jobs
 
 
@@ -219,16 +277,37 @@ def run_library(root, delay, limit, dry_run, cleanup=True):
     if cleanup:
         clean_orphans(root, dry_run)
     jobs = library_jobs(root)
-    distinct = len({(k, i) for k, i, _ in jobs})
+    distinct = len({(k, i) for k, i, *_ in jobs})
+    sheets = sum(1 for j in jobs if j[3])
+    if sheets:
+        print("%s: %d of them replace screenshot sheets that came with downloads"
+              % (time.strftime("%F %T"), sheets), flush=True)
     print("%s: %d pictures to add, %d different movies/shows to download, about %.1f hours at %ds apart"
           % (time.strftime("%F %T"), len(jobs), distinct, distinct * delay / 3600, delay), flush=True)
-    got, done, fails, downloads = {}, 0, 0, 0
-    for kind, i, dest in jobs:
-        if os.path.exists(dest):
-            continue
+    got, done, fails, downloads, moved = {}, 0, 0, 0, 0
+    for kind, i, dest, sheet in jobs:
         key = (kind, i)
         if dry_run:
-            print("[would save] %s  (TMDb %s/%s)" % (dest, kind, i))
+            print("[would save] %s  (TMDb %s/%s)%s" % (dest, kind, i,
+                  "  replacing screenshot sheet %s" % os.path.basename(sheet) if sheet else ""))
+            continue
+        if sheet:                                   # move the sheet aside, keep it
+            if moved >= MAX_SHEETS:
+                continue
+            root_, ext = os.path.splitext(sheet)
+            aside = root_ + ".screens" + ext
+            if os.path.exists(aside):
+                continue
+            try:
+                os.rename(sheet, aside)
+            except OSError as e:
+                print("[error] %s: %s" % (sheet, e), flush=True)
+                continue
+            moved += 1
+            with open(SHEET_LOG, "a") as fh:
+                fh.write("%s renamed screenshot sheet %s -> %s\n" % (time.strftime("%F %T"), sheet, aside))
+            print("[sheet] %s -> %s" % (sheet, os.path.basename(aside)), flush=True)
+        if os.path.exists(dest):
             continue
         if key in got and (got[key] is None or os.path.exists(got[key])):   # a copy of one already fetched
             if got[key]:
