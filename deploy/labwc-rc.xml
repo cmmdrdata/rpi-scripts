@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!-- added to /etc/xdg/labwc/rc.xml (labwc runs with -m, merge config) -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <windowRules>
+    <!-- the two calendar windows side by side: Vrbo (1020x377) left, school (521x648) right -->
+    <windowRule title="Vrbo calendar">
+      <action name="MoveTo" x="170" y="351" />
+    </windowRule>
+    <windowRule title="School calendar">
+      <action name="MoveTo" x="1230" y="216" />
+    </windowRule>
+  </windowRules>
+</openbox_config>
