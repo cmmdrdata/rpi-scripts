@@ -7,7 +7,8 @@ to fit its half. vrbo_calendar.py replaces the pictures nightly; this window che
 every minute and redraws when they change. Today's square is highlighted in yellow
 (found from the picture's grid lines; left plain if the grid isn't found). Only one copy runs at a time.
 
-    vrbo_calendar_view.py [--dir ~/Desktop]      (Esc or q closes it)
+    vrbo_calendar_view.py [--dir ~/Desktop]      (q on a keyboard closes it; Esc doesn't,
+                                                 since the remote's Back tap sends Esc)
 Autostart: ~/.config/autostart/vrbo-calendar-view.desktop
 """
 import argparse
@@ -164,7 +165,7 @@ class Viewer(Gtk.Window):
 
     def key(self, _w, ev):
         from gi.repository import Gdk
-        if ev.keyval in (Gdk.KEY_Escape, Gdk.KEY_q):
+        if ev.keyval == Gdk.KEY_q:              # not Esc: the remote's Back sends Esc
             self.destroy()
 
 
