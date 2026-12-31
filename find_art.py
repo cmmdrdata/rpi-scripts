@@ -92,14 +92,14 @@ def get_tv_poster(tv_id, language="en", size="w780"):
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp")
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts",
              ".webm", ".flv", ".divx", ".3gp", ".ogv", ".vob"}
-SKIP_DIRS = {"backups", "lost+found", "@eaDir", "sample", "samples", "featurettes", "extras"}
+SKIP_DIRS = {"homemovies", "backups", "lost+found", "@eadir", "sample", "samples", "featurettes", "extras"}
 
 
 def library_jobs(root):
     """(kind, tmdb id, destination) for every video with a cast file and no picture."""
     jobs = []
     for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         low = {f.lower() for f in files}
         videos = {os.path.splitext(f)[0] for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT}
         has_img = lambda stem: any(stem.lower() + e in low for e in IMAGE_EXT)

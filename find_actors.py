@@ -53,7 +53,7 @@ import urllib.request
 
 VIDEO_EXT = {".mp4", ".mkv", ".avi", ".m4v", ".mov", ".wmv", ".mpg", ".mpeg", ".ts",
              ".webm", ".flv", ".divx", ".vob", ".3gp"}
-SKIP_DIRS = {"backups", "lost+found", "@eaDir", "sample", "samples", "featurettes",
+SKIP_DIRS = {"homemovies", "backups", "lost+found", "@eadir", "sample", "samples", "featurettes",
              "extras", "subs", "subtitles"}
 HOME = os.path.expanduser("~")
 KEY_FILE = os.path.join(HOME, ".tmdb_api_key")
@@ -359,7 +359,7 @@ def add_directors(db, root, dry_run, limit):
     """Add the '# Director:' line to existing cast files that lack it."""
     done = skipped = errors = had = looked = 0
     for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         for f in sorted(files):
             p = os.path.join(d, f)
             if not f.endswith(".actors.txt") or f.startswith(".") or os.path.islink(p):
@@ -418,7 +418,7 @@ def add_directors(db, root, dry_run, limit):
 # ---------------------------------------------------------------- files
 def videos(root):
     for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         for f in sorted(files):
             if os.path.splitext(f)[1].lower() in VIDEO_EXT and not f.startswith("."):
                 p = os.path.join(d, f)
@@ -432,7 +432,7 @@ def videos(root):
 def orphan_cast_files(root):
     """Cast files whose video is no longer next to them."""
     for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         stems = {os.path.splitext(f)[0] for f in files if os.path.splitext(f)[1].lower() in VIDEO_EXT}
         for f in sorted(files):
             p = os.path.join(d, f)
@@ -554,7 +554,7 @@ def library_movie_ids(root):
     """TMDb movie ids from the first line of every cast file under root."""
     ids = set()
     for d, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.strip().lower() not in SKIP_DIRS)
         for f in files:
             if not f.endswith(".actors.txt") or f.startswith("."):
                 continue
