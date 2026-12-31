@@ -25,6 +25,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
+GAP = 40                              # pixels between the two months
 TODAY_FILL = (255, 214, 0, 70)        # see-through yellow over today's square
 TODAY_EDGE = (245, 170, 0, 255)       # and a thick gold border round it
 
@@ -91,8 +92,8 @@ class Viewer(Gtk.Window):
         mon = Gdk.Display.get_default().get_monitor(0)
         # half the screen's width, tall enough for two months side by side
         w = max(640, mon.get_geometry().width // 2) if mon else 960
-        self.set_default_size(w, int(w / 2 * 1685 / 2171) + 4)
-        self.box = Gtk.Box(spacing=0, homogeneous=True)
+        self.set_default_size(w + GAP, int(w / 2 * 1685 / 2171) + 4)
+        self.box = Gtk.Box(spacing=GAP, homogeneous=True)
         self.add(self.box)
         self.images = []
         self.note = Gtk.Label(label="No Vrbo calendar pictures yet (they arrive from wayward at 3:40 am)")
@@ -132,7 +133,7 @@ class Viewer(Gtk.Window):
         if w < 50 or h < 50 or not self.pix or self.size == (w, h, len(self.pix)):
             return False
         self.size = (w, h, len(self.pix))
-        slot = w / len(self.pix)
+        slot = (w - GAP * (len(self.pix) - 1)) / len(self.pix)
         for im, pb in zip(self.images, self.pix):
             sc = min(slot / pb.get_width(), h / pb.get_height())
             im.set_from_pixbuf(pb.scale_simple(max(int(pb.get_width() * sc), 1),
