@@ -4,3 +4,4 @@ __pycache__/
 
 # local notes with network details; not published
 SYSTEM.md
+.omdb_api_key

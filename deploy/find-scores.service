@@ -1,0 +1,19 @@
+# Rotten Tomatoes scores for Popcorn Pi. User service on the Pi:
+#   cp deploy/find-scores.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now find-scores
+#   journalctl --user -u find-scores -f        # watch it
+#   python3 /buffalo/Python/find_scores.py --status
+[Unit]
+Description=Fetch Rotten Tomatoes scores for Popcorn Pi (one OMDb lookup every 86.5 s)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -I /buffalo/Python/find_scores.py
+Nice=10
+Restart=on-failure
+RestartSec=600
+# exit 2 = OMDb key not valid: don't keep retrying
+RestartPreventExitStatus=2
+
+[Install]
+WantedBy=default.target

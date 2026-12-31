@@ -12,12 +12,13 @@ unless noted. Run the library ones with `sudo HOME=/home/pi` so they find `~/.ca
 |---|---|
 | `find_actors.py` | Writes `<video>.actors.txt` (cast, characters, director, TMDb id) next to each video. Each run first removes cast files whose video is gone. `--set VIDEO movie/ID` fixes a match by hand; `--ignore VIDEO` stops it ever looking a video up (`~/actors_ignore.txt`). |
 | `find_art.py` | Downloads a TMDb poster for each video that has a cast file and no picture: `<video>.jpg`, or `poster.jpg` in a one-show TV folder. One download a minute. Each run first removes posters it made whose video is gone; pictures it didn't make are never touched. |
+| `find_scores.py` | Rotten Tomatoes scores (via OMDb, key in `~/.omdb_api_key`) for library movies, then the other films on actor pages, saved to `~/.cache/find_actors/scores.json` for Popcorn Pi. One lookup every 86.5 s to stay under OMDb's free 1,000 a day; runs as the `find-scores` user service (`deploy/find-scores.service`). `--status` shows progress. |
 
 Both skip their clean-up if more than 50 files look orphaned (a missing drive looks like
 that). Setup:
 
 ```sh
-cp find_actors.py find_art.py /buffalo/Python/
+cp find_actors.py find_art.py find_scores.py /buffalo/Python/
 printf '%s' 'YOUR_TMDB_KEY' > ~/.tmdb_api_key && chmod 600 ~/.tmdb_api_key   # not in this repo
 crontab -e   # paste the lines from crontab.example
 ```
