@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=School calendar
+Comment=The school year calendar with today highlighted
+Exec=/usr/bin/python3 -I /home/pi/bin/school_calendar_view.py
+Icon=x-office-calendar
+Terminal=false
