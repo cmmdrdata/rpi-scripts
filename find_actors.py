@@ -23,7 +23,15 @@ on their "# Video:" line) is no longer in the folder. If more than 50 look orpha
 drive is half-mounted), it removes none and says so. --no-cleanup skips this step;
 --dry-run only lists them. Removals are listed in ~/orphans_removed.txt.
 
+--filmographies stores, for the top-billed actors of every matched movie, the other films
+they were in (from TMDb), so Popcorn Pi can list them under the actor even when they aren't
+in the library. One file, ~/.cache/find_actors/filmographies.json; each movie's cast and each
+actor's films are refreshed after REFRESH_DAYS days. The cast files aren't changed. It also
+saves those actors' TMDb photos (185 px wide) as ~/.cache/find_actors/photos/<person id>.jpg;
+--no-photos skips that.
+
 Usage:  find_actors.py /buffalo/Videos [--dry-run] [--limit N] [--retry-skipped] [--no-cleanup]
+        find_actors.py /buffalo/Videos --filmographies [--top 10] [--limit N] [--dry-run]
         find_actors.py --ignore VIDEO             (never look this video up; listed in
                                                    ~/actors_ignore.txt)
         find_actors.py --set VIDEO movie/9506     (or tv/ID: fix a wrong or missing match by hand;
@@ -56,6 +64,15 @@ IGNORE = os.path.join(HOME, "actors_ignore.txt")      # videos never to look up,
 ORPHAN_LOG = os.path.join(HOME, "orphans_removed.txt")
 MAX_CLEAN = 50                       # more orphans than this looks like a mount problem
 MIN_SIZE = 20 * 1024 * 1024          # ignore clips/samples under 20 MB
+FILMO = os.path.join(HOME, ".cache", "find_actors", "filmographies.json")
+REFRESH_DAYS = 30                    # re-fetch a movie's cast / an actor's films after this
+FILMO_TOP = 10                       # actors per movie whose films are stored
+PHOTOS = os.path.join(HOME, ".cache", "find_actors", "photos")
+PHOTO_URL = "https://image.tmdb.org/t/p/w185"
+# credits that aren't acting roles in a film: appearances as themselves, archive clips, voice-only
+# narration of documentaries, and so on
+NOT_A_ROLE = re.compile(r"^(self|himself|herself|themselves|narrator)\b|archive (footage|sound|recording)|"
+                        r"\(uncredited\)", re.I)
 API = "https://api.themoviedb.org/3"
 
 # Words that end the title part of a release name.
@@ -532,6 +549,201 @@ def set_by_hand(db, video, ref):
         "\n          replaced: %s" % old if old else ""))
 
 
+# ---------------------------------------------------------------- filmographies
+def library_movie_ids(root):
+    """TMDb movie ids from the first line of every cast file under root."""
+    ids = set()
+    for d, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(x for x in dirs if not x.startswith(".") and x.lower() not in SKIP_DIRS)
+        for f in files:
+            if not f.endswith(".actors.txt") or f.startswith("."):
+                continue
+            p = os.path.join(d, f)
+            if os.path.islink(p):
+                continue
+            try:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    m = re.search(r"TMDb movie/(\d+)", fh.readline())
+            except OSError:
+                continue
+            if m:
+                ids.add(m.group(1))
+    return ids
+
+
+def load_filmo():
+    try:
+        with open(FILMO, encoding="utf-8") as fh:
+            f = json.load(fh)
+        if f.get("version") == 1:
+            return f
+    except (OSError, ValueError):
+        pass
+    return {"version": 1, "movies": {}, "people": {}}
+
+
+def save_filmo(f):
+    os.makedirs(os.path.dirname(FILMO), exist_ok=True)
+    f["saved"] = int(time.time())
+    tmp = FILMO + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(f, fh, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, FILMO)
+
+
+def person_films(cr):
+    """[[movie id, title, year or None, character], ...] - acting roles only, newest first."""
+    out, seen = [], set()
+    for c in (cr or {}).get("cast") or []:
+        mid, title = c.get("id"), (c.get("title") or "").strip()
+        ch = (c.get("character") or "").strip()
+        if not mid or not title or mid in seen or NOT_A_ROLE.search(ch):
+            continue
+        seen.add(mid)
+        y = (c.get("release_date") or "")[:4]
+        out.append([mid, title, int(y) if y.isdigit() else None, ch])
+    out.sort(key=lambda x: -(x[2] or 0))
+    return out
+
+
+def download_photos(f, want):
+    """Save each wanted actor's TMDb photo once, as PHOTOS/<person id>.jpg."""
+    os.makedirs(PHOTOS, exist_ok=True)
+    got = fails = 0
+    for pid in sorted(want, key=int):
+        path = (f["people"].get(pid) or {}).get("photo")
+        dest = os.path.join(PHOTOS, pid + ".jpg")
+        if not path or os.path.exists(dest):
+            continue
+        time.sleep(0.05)
+        try:
+            with urllib.request.urlopen(PHOTO_URL + path, timeout=20) as r:
+                data = r.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            fails += 1
+            if fails >= 20:
+                log("[error] photo downloads failing (%s); the rest next run" % e)
+                break
+            continue
+        if data[:3] != b"\xff\xd8\xff":          # not a JPEG
+            continue
+        tmp = dest + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dest)
+        got += 1
+        if got % 500 == 0:
+            log("  %d photos" % got)
+    return got
+
+
+def filmographies(db, root, top, dry_run, limit, photos=True):
+    f = load_filmo()
+    now = time.time()
+    old = now - REFRESH_DAYS * 86400
+    ids = library_movie_ids(root)
+    log("%d movies with a TMDb id; %d movies and %d actors already stored"
+        % (len(ids), len(f["movies"]), len(f["people"])))
+    fetched = errors = 0
+
+    def budget():
+        return not limit or fetched < limit
+
+    # 1. each library movie's top-billed cast, with TMDb person ids
+    todo = [i for i in sorted(ids) if f["movies"].get(i, {}).get("t", 0) < old]
+    log("movie casts to fetch: %d" % len(todo))
+    for n, mid in enumerate(todo, 1):
+        if not budget():
+            break
+        if dry_run:
+            fetched += 1
+            continue
+        try:
+            cr = db.get("/movie/%s/credits" % mid)
+        except Exception as e:
+            log("[error] TMDb: %s; stopping, the rest next run" % e)
+            errors += 1
+            break
+        fetched += 1
+        cast = sorted((cr or {}).get("cast") or [], key=lambda c: c.get("order", 999))
+        f["movies"][mid] = {"t": int(now), "people": [[c["id"], c.get("name") or ""]
+                                                      for c in cast[:top] if c.get("id")]}
+        if n % 100 == 0:
+            save_filmo(f)
+            log("  %d/%d movie casts" % (n, len(todo)))
+
+    # 2. each of those actors' films
+    want = {}
+    for mid in ids:
+        for pid, name in f["movies"].get(mid, {}).get("people", []):
+            want[str(pid)] = name
+    todo = [p for p in sorted(want, key=int) if f["people"].get(p, {}).get("t", 0) < old]
+    log("actors: %d; filmographies to fetch: %d" % (len(want), len(todo)))
+    for n, pid in enumerate(todo, 1):
+        if not budget() or errors:
+            break
+        if dry_run:
+            fetched += 1
+            continue
+        try:
+            info = db.get("/person/%s" % pid, append_to_response="movie_credits") or {}
+        except Exception as e:
+            log("[error] TMDb: %s; stopping, the rest next run" % e)
+            errors += 1
+            break
+        fetched += 1
+        f["people"][pid] = {"t": int(now), "name": want[pid], "photo": info.get("profile_path"),
+                            "films": person_films(info.get("movie_credits"))}
+        if n % 200 == 0:
+            save_filmo(f)
+            log("  %d/%d filmographies" % (n, len(todo)))
+
+    # 3. photos: actors stored before photos were added need their photo's address first
+    if photos and not dry_run and not errors:
+        need = [p for p in sorted(want, key=int) if p in f["people"] and "photo" not in f["people"][p]]
+        if need:
+            log("photo addresses to fetch: %d" % len(need))
+        for n, pid in enumerate(need, 1):
+            if not budget():
+                break
+            try:
+                info = db.get("/person/%s" % pid) or {}
+            except Exception as e:
+                log("[error] TMDb: %s; stopping, the rest next run" % e)
+                errors += 1
+                break
+            fetched += 1
+            f["people"][pid]["photo"] = info.get("profile_path")
+            if n % 500 == 0:
+                save_filmo(f)
+                log("  %d/%d photo addresses" % (n, len(need)))
+        save_filmo(f)
+        got = download_photos(f, want)
+        log("photos: %d downloaded" % got)
+
+    # 4. forget movies and actors no longer in the library
+    if not dry_run and not errors and budget():
+        gone_m = [m for m in f["movies"] if m not in ids]
+        gone_p = [p for p in f["people"] if p not in want]
+        for m in gone_m:
+            del f["movies"][m]
+        for p in gone_p:
+            del f["people"][p]
+            try:
+                os.remove(os.path.join(PHOTOS, p + ".jpg"))
+            except OSError:
+                pass
+        if gone_m or gone_p:
+            log("removed %d movies and %d actors no longer in the library" % (len(gone_m), len(gone_p)))
+    if not dry_run:
+        save_filmo(f)
+    films = sum(len(p.get("films", [])) for p in f["people"].values())
+    log("%s done: %s %d lookups, errors %d; stored %d movies, %d actors, %d film credits%s"
+        % (time.strftime("%F %T"), "would make" if dry_run else "made", fetched, errors,
+           len(f["movies"]), len(f["people"]), films,
+           "" if dry_run else " in " + FILMO))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("root", nargs="?")
@@ -544,6 +756,12 @@ def main():
     ap.add_argument("--no-cleanup", action="store_true", help="don't remove orphaned cast files")
     ap.add_argument("--add-directors", action="store_true",
                     help="add the director line to existing cast files instead")
+    ap.add_argument("--filmographies", action="store_true",
+                    help="store the other films of each movie's top-billed actors instead")
+    ap.add_argument("--no-photos", action="store_true",
+                    help="with --filmographies: don't fetch actors' photos")
+    ap.add_argument("--top", type=int, default=FILMO_TOP,
+                    help="with --filmographies: actors per movie (default %d)" % FILMO_TOP)
     a = ap.parse_args()
 
     try:
@@ -567,6 +785,9 @@ def main():
     now = time.time()
     wrote = skipped = errors = looked = already = 0
     log("%s start: %s%s" % (time.strftime("%F %T"), a.root, " (dry run)" if a.dry_run else ""))
+    if a.filmographies:
+        filmographies(db, a.root, max(1, a.top), a.dry_run, a.limit, photos=not a.no_photos)
+        return
     if a.add_directors:
         done, skipped, errors, had = add_directors(db, a.root, a.dry_run, a.limit)
         log("%s done: director line %s %d, no TMDb id %d, errors %d, already had it %d"

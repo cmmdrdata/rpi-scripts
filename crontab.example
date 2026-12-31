@@ -1,9 +1,13 @@
 # Sample crontab for the Pi (user pi). Install with:  crontab -e  and paste the line below.
 #
-# Daily at 3:30 a.m.: write <video>.actors.txt for any video that doesn't have one yet.
+# Every 4 hours: write <video>.actors.txt for any video that doesn't have one yet.
 # flock stops a second copy starting if the previous run is still going.
-# Needs a TMDb v3 API key in ~/.tmdb_api_key (chmod 600). Never overwrites or deletes files.
-30 3 * * * flock -n /tmp/find_actors.lock /usr/bin/python3 -I /buffalo/Python/find_actors.py /buffalo/Videos >> $HOME/find_actors.log 2>&1
+# Needs a TMDb v3 API key in ~/.tmdb_api_key (chmod 600). Never overwrites the user's files.
+30 */4 * * * flock -n /tmp/find_actors.lock /usr/bin/python3 -I /buffalo/Python/find_actors.py /buffalo/Videos >> $HOME/find_actors.log 2>&1
+
+# Sundays 4:15 a.m.: refresh actors' other films and photos for Popcorn Pi (entries older than
+# 30 days; ~/.cache/find_actors/filmographies.json and photos/). Shares the lock above.
+15 4 * * 0 flock -n /tmp/find_actors.lock /usr/bin/python3 -I /buffalo/Python/find_actors.py /buffalo/Videos --filmographies >> $HOME/find_actors.log 2>&1
 
 # posters for new movies (find_art.py); skips if a poster run is already going
 0 5 * * * /usr/bin/python3 -I /buffalo/Python/find_art.py --library /buffalo/Videos --delay 60 >> $HOME/find_art.log 2>&1
