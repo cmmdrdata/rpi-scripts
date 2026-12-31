@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """vrbo_calendar_view.py - show the Vrbo calendar pictures side by side on the Pi desktop.
 
-One maximized window with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop (this month on
+One window, half the screen wide (drag its edge to resize), with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop (this month on
 the left, next month on the right once wayward has drawn it, from the 19th), each scaled
 to fit its half. vrbo_calendar.py replaces the pictures nightly; this window checks
-every 5 minutes and redraws when they change. Only one copy runs at a time.
+every minute and redraws when they change. Today's square is highlighted in yellow
+(found from the picture's grid lines; left plain if the grid isn't found). Only one copy runs at a time.
 
     vrbo_calendar_view.py [--dir ~/Desktop]      (Esc or q closes it)
 Autostart: ~/.config/autostart/vrbo-calendar-view.desktop
 """
 import argparse
+import calendar
 import datetime as dt
 import fcntl
 import glob
@@ -21,11 +23,16 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+TODAY_FILL = (255, 214, 0, 70)        # see-through yellow over today's square
+TODAY_EDGE = (245, 170, 0, 255)       # and a thick gold border round it
 
 PREFIX = "Vrbo calendar "
 
 
 def pictures(folder):
+    """[(month, path)] for this month and next, oldest first."""
     this = dt.date.today().replace(day=1)
     found = []
     for p in glob.glob(os.path.join(folder, PREFIX + "*.png")):
@@ -34,7 +41,45 @@ def pictures(folder):
             month = dt.datetime.strptime("%s %s" % m.groups(), "%b %Y").date()
             if month >= this:
                 found.append((month, p))
-    return [p for _, p in sorted(found)[:2]]
+    return sorted(found)[:2]
+
+
+def grid_lines(im, horizontal):
+    """Positions of the calendar's light grey grid lines (runs of adjacent pixels merged)."""
+    w, h = im.size
+    px = im.load()
+    grey = lambda p: abs(p[0] - 203) < 12 and abs(p[1] - 213) < 12 and abs(p[2] - 225) < 12
+    if horizontal:
+        hits = [y for y in range(h) if sum(grey(px[x, y]) for x in range(0, w, 2)) > w / 4]
+    else:
+        hits = [x for x in range(w) if sum(grey(px[x, y]) for y in range(0, h, 2)) > h / 4]
+    lines = []
+    for v in hits:
+        if lines and v - lines[-1][-1] <= 2:
+            lines[-1].append(v)
+        else:
+            lines.append([v])
+    return [sum(run) / len(run) for run in lines]
+
+
+def with_today(path, month, today):
+    """The picture as a pixbuf, today's square highlighted if today is in this month."""
+    im = Image.open(path).convert("RGB")
+    if (month.year, month.month) == (today.year, today.month):
+        weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(today.year, today.month)
+        cols, rows = grid_lines(im, False), grid_lines(im, True)
+        if len(cols) == 8 and len(rows) == len(weeks) + 1:      # grid found as expected
+            r = next(i for i, wk in enumerate(weeks) if today.day in wk)
+            c = weeks[r].index(today.day)
+            box = (cols[c] + 2, rows[r] + 2, cols[c + 1] - 2, rows[r + 1] - 2)
+            over = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(over)
+            d.rectangle(box, fill=TODAY_FILL)
+            d.rectangle(box, outline=TODAY_EDGE, width=12)
+            im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+    w, h = im.size
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),
+                                           GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
 
 
 class Viewer(Gtk.Window):
@@ -42,7 +87,11 @@ class Viewer(Gtk.Window):
         super().__init__(title="Vrbo calendar")
         self.folder, self.seen, self.pix, self.size = folder, None, [], None
         self.set_icon_name("x-office-calendar")
-        self.set_default_size(1600, 900)
+        from gi.repository import Gdk
+        mon = Gdk.Display.get_default().get_monitor(0)
+        # half the screen's width, tall enough for two months side by side
+        w = max(640, mon.get_geometry().width // 2) if mon else 960
+        self.set_default_size(w, int(w / 2 * 1685 / 2171) + 4)
         self.box = Gtk.Box(spacing=0, homogeneous=True)
         self.add(self.box)
         self.images = []
@@ -51,19 +100,19 @@ class Viewer(Gtk.Window):
         self.connect("size-allocate", self.resized)
         self.connect("destroy", Gtk.main_quit)
         self.reload()
-        GLib.timeout_add_seconds(300, self.reload)
-        self.maximize()
+        GLib.timeout_add_seconds(60, self.reload)
         self.show_all()
 
     def reload(self):
-        files = pictures(self.folder)
-        state = [(f, os.path.getmtime(f)) for f in files if os.path.exists(f)]
-        if state != self.seen:
+        today = dt.date.today()
+        files = [(m, f) for m, f in pictures(self.folder) if os.path.exists(f)]
+        state = [today] + [(f, os.path.getmtime(f)) for _, f in files]
+        if state != self.seen:                  # new pictures, or a new day to highlight
             self.seen, self.pix = state, []
-            for f, _ in state:
+            for m, f in files:
                 try:
-                    self.pix.append(GdkPixbuf.Pixbuf.new_from_file(f))
-                except GLib.Error:
+                    self.pix.append(with_today(f, m, today))
+                except (OSError, GLib.Error):
                     pass
             for child in self.box.get_children():
                 self.box.remove(child)
