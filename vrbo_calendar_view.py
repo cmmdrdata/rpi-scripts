@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """vrbo_calendar_view.py - show the Vrbo calendar pictures side by side on the Pi desktop.
 
-One window, half the screen wide (drag its edge to resize), with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop (this month on
+One borderless window, half the screen wide (drag a month to move it), with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop (this month on
 the left, next month on the right once wayward has drawn it, from the 19th), each scaled
 to fit its half. vrbo_calendar.py replaces the pictures nightly; this window checks
 every minute and redraws when they change. Today's square is highlighted in yellow
@@ -25,7 +25,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
-GAP = 40                              # pixels between the two months
+GAP = 60                              # see-through space between the two months
 TODAY_FILL = (255, 214, 0, 70)        # see-through yellow over today's square
 TODAY_EDGE = (245, 170, 0, 255)       # and a thick gold border round it
 
@@ -88,6 +88,22 @@ class Viewer(Gtk.Window):
         super().__init__(title="Vrbo calendar")
         self.folder, self.seen, self.pix, self.size = folder, None, [], None
         self.set_icon_name("x-office-calendar")
+        # no title bar and a see-through background: the desktop shows between the months
+        self.set_decorated(False)
+        bar = Gtk.Box()                         # an empty title bar of our own, so the window
+        bar.set_size_request(-1, 0)             # manager doesn't draw one across both months
+        self.set_titlebar(bar)
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+            self.set_app_paintable(True)
+        css = Gtk.CssProvider()
+        css.load_from_data(b"window, box, image { background-color: rgba(0,0,0,0); }")
+        Gtk.StyleContext.add_provider_for_screen(self.get_screen(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        from gi.repository import Gdk
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self.drag)
         from gi.repository import Gdk
         mon = Gdk.Display.get_default().get_monitor(0)
         # half the screen's width, tall enough for two months side by side
@@ -140,6 +156,11 @@ class Viewer(Gtk.Window):
                                                max(int(pb.get_height() * sc), 1),
                                                GdkPixbuf.InterpType.BILINEAR))
         return False
+
+    def drag(self, _w, ev):
+        if ev.button == 1:                      # drag either month to move the window
+            self.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+        return True
 
     def key(self, _w, ev):
         from gi.repository import Gdk
