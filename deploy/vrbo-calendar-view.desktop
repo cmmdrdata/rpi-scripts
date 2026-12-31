@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Vrbo calendar
+Comment=This month's and next month's Vrbo calendar pictures side by side
+Exec=/usr/bin/python3 -I /home/pi/bin/vrbo_calendar_view.py
+Icon=x-office-calendar
+Terminal=false
