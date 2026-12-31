@@ -9,7 +9,7 @@ the Pi desktop, with today's square highlighted in gold.
 --make draws the PDF as ~/Desktop/School calendar <years>.png and saves the box of every
 date's square in ~/.local/share/school-calendar/cells.json, read from the PDF's own text
 positions (pdftotext -bbox), so the highlight lands on the right square. The window is
-borderless, about 90% of the screen's height; drag it to move it. It checks every minute
+borderless, about 60% of the screen's height; drag it to move it. It checks every minute
 and moves the highlight when the day changes. Only one copy runs at a time.
 Autostart: ~/.config/autostart/school-calendar-view.desktop
 """
@@ -144,7 +144,7 @@ def run_viewer():
             self.connect("button-press-event", self.drag)
             self.connect("key-press-event", self.key)
             mon = Gdk.Display.get_default().get_monitor(0)
-            h = int(mon.get_geometry().height * 0.9) if mon else 960
+            h = int(mon.get_geometry().height * 0.6) if mon else 640      # 60% of the screen's height
             self.set_default_size(int(h * 1216 / 1512), h)
             self.image = Gtk.Image()
             self.add(self.image)
