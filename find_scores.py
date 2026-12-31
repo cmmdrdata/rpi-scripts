@@ -191,9 +191,11 @@ def main():
                 time.sleep(wait)
             last_call = time.time()
             status, rt = omdb(key, imdb)
-            if status == "badkey":
-                log("OMDb says the key is not valid (or not activated yet: check the email); stopping")
-                sys.exit(2)
+            if status == "badkey":       # a new key works only after its email link is clicked
+                log("OMDb says the key is not valid (not activated yet? check the email); "
+                    "trying again in an hour")
+                time.sleep(3600)
+                break
             if status == "limit":
                 log("OMDb daily limit reached; waiting an hour")
                 time.sleep(3600)

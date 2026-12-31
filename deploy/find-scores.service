@@ -12,8 +12,6 @@ ExecStart=/usr/bin/python3 -I /buffalo/Python/find_scores.py
 Nice=10
 Restart=on-failure
 RestartSec=600
-# exit 2 = OMDb key not valid: don't keep retrying
-RestartPreventExitStatus=2
 
 [Install]
 WantedBy=default.target
