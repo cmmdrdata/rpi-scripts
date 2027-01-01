@@ -25,6 +25,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import GdkPixbuf, GLib, Gtk  # noqa: E402
+import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 GAP = 60                              # see-through space between the two months
@@ -52,13 +53,13 @@ def pictures(folder):
 def grid_lines(im, horizontal):
     """Positions of the calendar's light grey grid lines (runs of adjacent pixels merged)."""
     w, h = im.size
-    px = im.load()
-    grey = lambda p: abs(p[0] - 203) < 12 and abs(p[1] - 213) < 12 and abs(p[2] - 225) < 12
+    a = np.asarray(im.convert("RGB"), dtype=np.int16)
+    grey = (np.abs(a - np.array([203, 213, 225])) < 12).all(axis=2)
     if horizontal:
         # > 1/10 of the width: the first and last weeks' lines can span just one square
-        hits = [y for y in range(h) if sum(grey(px[x, y]) for x in range(0, w, 2)) > w / 20]
+        hits = np.nonzero(grey[:, ::2].sum(axis=1) > w / 20)[0].tolist()
     else:
-        hits = [x for x in range(w) if sum(grey(px[x, y]) for y in range(0, h, 2)) > h / 4]
+        hits = np.nonzero(grey[::2, :].sum(axis=0) > h / 4)[0].tolist()
     lines = []
     for v in hits:
         if lines and v - lines[-1][-1] <= 2:
@@ -69,16 +70,19 @@ def grid_lines(im, horizontal):
 
 
 def with_today(path, month, today):
-    """The picture as a pixbuf, today's square highlighted if today is in this month."""
+    """(pixbuf, first_week): the picture, today's square highlighted if today is in this
+    month, and the middle of its first week's row as a fraction of the picture's height."""
     im = Image.open(path).convert("RGB")
+    weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(month.year, month.month)
+    rows = grid_lines(im, True)
+    if len(rows) >= 2 and len(rows) != len(weeks) + 1:
+        # an extra line (a bar's soft edge) or a missed one: the weeks are evenly spaced
+        # between the grid's top and bottom lines
+        top, bottom = rows[0], rows[-1]
+        rows = [top + i * (bottom - top) / len(weeks) for i in range(len(weeks) + 1)]
+    first_week = (rows[0] + rows[1]) / 2 / im.height if len(rows) >= 2 else 0.2
     if (month.year, month.month) == (today.year, today.month):
-        weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(today.year, today.month)
-        cols, rows = grid_lines(im, False), grid_lines(im, True)
-        if len(rows) >= 2 and len(rows) != len(weeks) + 1:
-            # an extra line (a bar's soft edge) or a missed one: the weeks are evenly spaced
-            # between the grid's top and bottom lines
-            top, bottom = rows[0], rows[-1]
-            rows = [top + i * (bottom - top) / len(weeks) for i in range(len(weeks) + 1)]
+        cols = grid_lines(im, False)
         if len(cols) == 8 and len(rows) == len(weeks) + 1:      # grid found as expected
             r = next(i for i, wk in enumerate(weeks) if today.day in wk)
             c = weeks[r].index(today.day)
@@ -90,7 +94,7 @@ def with_today(path, month, today):
             im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
     w, h = im.size
     return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),
-                                           GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)
+                                           GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3), first_week
 
 
 class Viewer(Gtk.Window):
@@ -98,6 +102,7 @@ class Viewer(Gtk.Window):
         super().__init__(title="Vrbo calendar")
         self.folder, self.seen, self.pix, self.size = folder, None, [], None
         self.all, self.offset, self.moved = [], 0, 0.0
+        self.rows, self.back = [], None
         self.set_icon_name("x-office-calendar")
         # no title bar and a see-through background: the desktop shows between the months
         self.set_decorated(False)
@@ -111,11 +116,12 @@ class Viewer(Gtk.Window):
         css = Gtk.CssProvider()
         css.load_from_data(b"""
             window, box, image, overlay { background-color: rgba(0,0,0,0); }
-            button.cal-nav { background-image: none; background-color: rgba(20,20,28,0.78);
-                             color: #ffffff; border: 2px solid rgba(255,255,255,0.6);
+            button.cal-nav { background-image: none; background-color: rgba(20,20,28,0.30);
+                             color: #ffffff; border: 2px solid rgba(255,255,255,0.45);
+                             text-shadow: 0 0 3px #000000, 0 0 6px #000000;
                              border-radius: 24px; padding: 6px 16px; margin: 10px;
                              font-size: 22px; font-weight: bold; box-shadow: none; }
-            button.cal-nav:hover { background-color: rgba(245,170,0,0.95); color: #000000; }
+            button.cal-nav:hover { background-color: rgba(245,170,0,0.55); }
         """)
         Gtk.StyleContext.add_provider_for_screen(self.get_screen(), css,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -157,7 +163,10 @@ class Viewer(Gtk.Window):
     def layout(self):
         """Show months offset..offset+1, with the scroll buttons over them."""
         self.offset = max(0, min(self.offset, len(self.all) - SHOWN))
-        self.pix = self.all[self.offset:self.offset + SHOWN]
+        shown = self.all[self.offset:self.offset + SHOWN]
+        self.pix = [pb for pb, _f in shown]
+        self.rows = [f for _pb, f in shown]
+        self.back = None
         for child in self.box.get_children():
             self.box.remove(child)
         self.images = []
@@ -166,7 +175,8 @@ class Viewer(Gtk.Window):
             ov.add(im)
             self.images.append(im)
             if k == 0 and self.offset > 0:
-                ov.add_overlay(self.nav("◀  This month", -self.offset, Gtk.Align.START))
+                self.back = self.nav("◀  This month", -self.offset, Gtk.Align.START)
+                ov.add_overlay(self.back)
             if k == len(self.pix) - 1 and self.offset + SHOWN < len(self.all):
                 ov.add_overlay(self.nav("▶", 1, Gtk.Align.END))
             self.box.pack_start(ov, True, True, 0)
@@ -180,7 +190,8 @@ class Viewer(Gtk.Window):
         b = Gtk.Button(label=text)
         b.get_style_context().add_class("cal-nav")
         b.set_halign(side)
-        b.set_valign(Gtk.Align.CENTER if step > 0 else Gtk.Align.START)
+        b.set_valign(Gtk.Align.CENTER if step > 0 else Gtk.Align.START)    # back: moved to the
+        # first week's row in fit(), once the picture's size on screen is known
         b.connect("clicked", lambda _b: self.scroll(step))
         return b
 
@@ -203,6 +214,10 @@ class Viewer(Gtk.Window):
             im.set_from_pixbuf(pb.scale_simple(max(int(pb.get_width() * sc), 1),
                                                max(int(pb.get_height() * sc), 1),
                                                GdkPixbuf.InterpType.BILINEAR))
+        if self.back is not None and self.pix:
+            ph = self.pix[0].get_height() * min(slot / self.pix[0].get_width(), h / self.pix[0].get_height())
+            bh = self.back.get_preferred_height()[1] + 20               # its height plus margins
+            self.back.set_margin_top(max(0, int((h - ph) / 2 + self.rows[0] * ph - bh / 2)))
         return False
 
     def drag(self, _w, ev):
