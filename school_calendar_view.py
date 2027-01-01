@@ -92,6 +92,7 @@ def make(pdf):
     with tempfile.TemporaryDirectory() as t:
         subprocess.run(["pdftoppm", "-png", "-r", str(DPI), "-singlefile", pdf, os.path.join(t, "p")], check=True)
         im = Image.open(os.path.join(t, "p.png")).convert("RGB")
+    page_px = im.width
     box = ImageChops.difference(im, Image.new("RGB", im.size, "white")).point(lambda v: 255 if v > 20 else 0).getbbox()
     cx, cy = max(0, box[0] - PAD), max(0, box[1] - PAD)
     im = im.crop((cx, cy, min(im.width, box[2] + PAD), min(im.height, box[3] + PAD)))
@@ -102,7 +103,9 @@ def make(pdf):
     png = os.path.join(DESKTOP, f"School calendar {years}.png")
     im.save(png)
     with open(CELLS + ".tmp", "w") as fh:
-        json.dump({"picture": png, "cells": px}, fh)
+        # pdf, page width and crop: so the viewer can draw the PDF itself at the window's size
+        json.dump({"picture": png, "cells": px, "pdf": os.path.abspath(pdf), "page_px": page_px,
+                   "crop": [cx, cy, im.width, im.height]}, fh)
     os.replace(CELLS + ".tmp", CELLS)
     print(f"{png}: {im.size[0]}x{im.size[1]}, {len(px)} dates from {first} to {last}")
 
@@ -116,9 +119,26 @@ def run_viewer():
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
     from PIL import Image, ImageDraw
 
-    def picture(today):
-        info = json.load(open(CELLS))
+    def render(info, s):
+        """The calendar at scale s of the --make picture: drawn from the PDF at that size
+        (sharp text, no shrinking), or the saved picture shrunk if there's no PDF."""
+        cx, cy, cw, ch = info.get("crop") or [0, 0, 0, 0]
+        pdf = info.get("pdf")
+        if pdf and os.path.exists(pdf) and cw:
+            with tempfile.TemporaryDirectory() as t:
+                subprocess.run(["pdftoppm", "-png", "-scale-to-x", str(round(info["page_px"] * s)),
+                                "-scale-to-y", "-1", "-singlefile", pdf, os.path.join(t, "p")], check=True)
+                im = Image.open(os.path.join(t, "p.png")).convert("RGB")
+            k = im.width / info["page_px"]
+            return im.crop((round(cx * k), round(cy * k), round((cx + cw) * k), round((cy + ch) * k)))
         im = Image.open(info["picture"]).convert("RGB")
+        return im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
+
+    def picture(today, s=1.0):
+        info = json.load(open(CELLS))
+        im = render(info, s)
+        k = im.width / (info.get("crop") or [0, 0, Image.open(info["picture"]).width])[2]
+        info["cells"] = {d: [v * k for v in b] for d, b in info["cells"].items()}
         box = info["cells"].get(today.isoformat())
         over = Image.new("RGBA", im.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(over)
@@ -132,14 +152,16 @@ def run_viewer():
             x0 = min(b[0] for _d, b in days); x1 = max(b[2] for _d, b in days)
             y0 = min(b[1] for _d, b in days); y1 = max(b[3] for _d, b in days)
             row = days[0][1][3] - days[0][1][1]
-            d.rectangle((x0, y0 - 2 * row - 2, x1, y1), fill=PAST_FILL)
+            d.rectangle((x0, y0 - 2 * row - 2 * k, x1, y1), fill=PAST_FILL)
         if box:
             x0, y0, x1, y1 = box
             # a red ring well outside the square, so today stands out at a glance
-            px, py = (x1 - x0) * 0.45 + 10, (y1 - y0) * 0.7 + 10
+            u = lambda v: max(1, round(v * max(k, 0.45)))     # line widths: not too thin when small
+            px, py = (x1 - x0) * 0.45 + 10 * k, (y1 - y0) * 0.7 + 10 * k
             ring = (x0 - px, y0 - py, x1 + px, y1 + py)
-            d.ellipse((ring[0] - 4, ring[1] - 4, ring[2] + 4, ring[3] + 4), outline=(255, 255, 255, 255), width=14)
-            d.ellipse(ring, outline=TODAY_RING, width=9)
+            g = u(4)
+            d.ellipse((ring[0] - g, ring[1] - g, ring[2] + g, ring[3] + g), outline=(255, 255, 255, 255), width=u(14))
+            d.ellipse(ring, outline=TODAY_RING, width=u(9))
         im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
         w, h = im.size
         return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),
@@ -179,7 +201,7 @@ def run_viewer():
                     self.pb = picture(today)
                     self.seen, self.size = state, None
                     self.fit()
-                except (OSError, ValueError, KeyError, GLib.Error):
+                except (OSError, ValueError, KeyError, GLib.Error, subprocess.CalledProcessError):
                     pass
             return True
 
@@ -189,9 +211,12 @@ def run_viewer():
                 return False
             self.size = (w, h)
             sc = min(w / self.pb.get_width(), h / self.pb.get_height())
-            self.image.set_from_pixbuf(self.pb.scale_simple(max(int(self.pb.get_width() * sc), 1),
-                                                            max(int(self.pb.get_height() * sc), 1),
-                                                            GdkPixbuf.InterpType.HYPER))
+            try:
+                self.image.set_from_pixbuf(picture(self.seen[0], sc))    # drawn at this size
+            except (OSError, ValueError, KeyError, GLib.Error, subprocess.CalledProcessError):
+                self.image.set_from_pixbuf(self.pb.scale_simple(max(int(self.pb.get_width() * sc), 1),
+                                                                max(int(self.pb.get_height() * sc), 1),
+                                                                GdkPixbuf.InterpType.HYPER))
             return False
 
         def drag(self, _w, ev):
