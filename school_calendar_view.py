@@ -10,7 +10,7 @@ the Pi desktop, with today's square highlighted in gold.
 date's square in ~/.local/share/school-calendar/cells.json, read from the PDF's own text
 positions (pdftotext -bbox), so the highlight lands on the right square. The window is
 borderless, about 60% of the screen's height; drag it to move it. It checks every minute
-and moves the highlight when the day changes. Only one copy runs at a time.
+and moves the highlight when the day changes; months that are over are greyed out. Only one copy runs at a time.
 Autostart: ~/.config/autostart/school-calendar-view.desktop
 """
 import argparse
@@ -32,7 +32,9 @@ CELLS = os.path.join(DATA, "cells.json")
 DESKTOP = os.path.expanduser("~/Desktop")
 DPI = 160
 PAD = 20
-TODAY_FILL = (255, 214, 0, 90)
+TODAY_FILL = (255, 230, 0, 165)        # bright yellow over today's square
+TODAY_RING = (230, 0, 60, 255)         # thick red ring round it, edged in white
+PAST_FILL = (90, 90, 90, 150)          # see-through grey over months that are over
 TODAY_EDGE = (245, 170, 0, 255)
 MONTHS = {m: i for i, m in enumerate(calendar.month_name) if m}
 DAY = re.compile(r"^(\d{1,2})[*^]*$")
@@ -119,14 +121,29 @@ def run_viewer():
         info = json.load(open(CELLS))
         im = Image.open(info["picture"]).convert("RGB")
         box = info["cells"].get(today.isoformat())
+        over = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(over)
+        # months that are over: greyed out, title bar and all
+        months = {}
+        for day, b in info["cells"].items():
+            months.setdefault(day[:7], []).append((day, b))
+        for ym, days in months.items():
+            if max(day for day, _b in days) >= today.isoformat():
+                continue
+            x0 = min(b[0] for _d, b in days); x1 = max(b[2] for _d, b in days)
+            y0 = min(b[1] for _d, b in days); y1 = max(b[3] for _d, b in days)
+            row = days[0][1][3] - days[0][1][1]
+            d.rectangle((x0, y0 - 2 * row - 2, x1, y1), fill=PAST_FILL)
         if box:
-            over = Image.new("RGBA", im.size, (0, 0, 0, 0))
-            d = ImageDraw.Draw(over)
             x0, y0, x1, y1 = box
             d.rectangle(box, fill=TODAY_FILL)
-            d.rectangle((x0 - 4, y0 - 4, x1 + 4, y1 + 4), outline=(0, 0, 0, 255), width=3)
-            d.rectangle(box, outline=TODAY_EDGE, width=6)    # gold, ringed in black for the red days
-            im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+            d.rectangle(box, outline=TODAY_EDGE, width=4)
+            # a red ring well outside the square, so today stands out at a glance
+            px, py = (x1 - x0) * 0.45 + 10, (y1 - y0) * 0.7 + 10
+            ring = (x0 - px, y0 - py, x1 + px, y1 + py)
+            d.ellipse((ring[0] - 4, ring[1] - 4, ring[2] + 4, ring[3] + 4), outline=(255, 255, 255, 255), width=14)
+            d.ellipse(ring, outline=TODAY_RING, width=9)
+        im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
         w, h = im.size
         return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),
                                                GdkPixbuf.Colorspace.RGB, False, 8, w, h, w * 3)

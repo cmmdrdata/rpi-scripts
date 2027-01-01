@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """vrbo_calendar_view.py - show the Vrbo calendar pictures side by side on the Pi desktop.
 
-One borderless window, half the screen wide (drag a month to move it), with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop (this month on
-the left, next month on the right once wayward has drawn it, from the 19th), each scaled
-to fit its half. vrbo_calendar.py replaces the pictures nightly; this window checks
+One borderless window, half the screen wide (drag a month to move it), with "Vrbo calendar <Mon YYYY>.png" from ~/Desktop: two months
+side by side, each scaled to fit its half. Wayward draws this month and the next three;
+the ▶ button on the right month scrolls ahead a month, and "◀ This month" on the left
+month scrolls back (it also goes back by itself after 5 minutes). vrbo_calendar.py replaces the pictures nightly; this window checks
 every minute and redraws when they change. Today's square is highlighted in yellow
 (found from the picture's grid lines; left plain if the grid isn't found). Only one copy runs at a time.
 
@@ -29,12 +30,14 @@ from PIL import Image, ImageDraw  # noqa: E402
 GAP = 60                              # see-through space between the two months
 TODAY_FILL = (255, 214, 0, 70)        # see-through yellow over today's square
 TODAY_EDGE = (245, 170, 0, 255)       # and a thick gold border round it
+SHOWN = 2                             # months side by side
+BACK_AFTER = 300                      # seconds scrolled ahead before going back to this month
 
 PREFIX = "Vrbo calendar "
 
 
 def pictures(folder):
-    """[(month, path)] for this month and next, oldest first."""
+    """[(month, path)] for this month and the next three, oldest first."""
     this = dt.date.today().replace(day=1)
     found = []
     for p in glob.glob(os.path.join(folder, PREFIX + "*.png")):
@@ -43,7 +46,7 @@ def pictures(folder):
             month = dt.datetime.strptime("%s %s" % m.groups(), "%b %Y").date()
             if month >= this:
                 found.append((month, p))
-    return sorted(found)[:2]
+    return sorted(found)[:4]
 
 
 def grid_lines(im, horizontal):
@@ -52,7 +55,8 @@ def grid_lines(im, horizontal):
     px = im.load()
     grey = lambda p: abs(p[0] - 203) < 12 and abs(p[1] - 213) < 12 and abs(p[2] - 225) < 12
     if horizontal:
-        hits = [y for y in range(h) if sum(grey(px[x, y]) for x in range(0, w, 2)) > w / 4]
+        # > 1/10 of the width: the first and last weeks' lines can span just one square
+        hits = [y for y in range(h) if sum(grey(px[x, y]) for x in range(0, w, 2)) > w / 20]
     else:
         hits = [x for x in range(w) if sum(grey(px[x, y]) for y in range(0, h, 2)) > h / 4]
     lines = []
@@ -70,6 +74,11 @@ def with_today(path, month, today):
     if (month.year, month.month) == (today.year, today.month):
         weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(today.year, today.month)
         cols, rows = grid_lines(im, False), grid_lines(im, True)
+        if len(rows) >= 2 and len(rows) != len(weeks) + 1:
+            # an extra line (a bar's soft edge) or a missed one: the weeks are evenly spaced
+            # between the grid's top and bottom lines
+            top, bottom = rows[0], rows[-1]
+            rows = [top + i * (bottom - top) / len(weeks) for i in range(len(weeks) + 1)]
         if len(cols) == 8 and len(rows) == len(weeks) + 1:      # grid found as expected
             r = next(i for i, wk in enumerate(weeks) if today.day in wk)
             c = weeks[r].index(today.day)
@@ -88,6 +97,7 @@ class Viewer(Gtk.Window):
     def __init__(self, folder):
         super().__init__(title="Vrbo calendar")
         self.folder, self.seen, self.pix, self.size = folder, None, [], None
+        self.all, self.offset, self.moved = [], 0, 0.0
         self.set_icon_name("x-office-calendar")
         # no title bar and a see-through background: the desktop shows between the months
         self.set_decorated(False)
@@ -99,7 +109,14 @@ class Viewer(Gtk.Window):
             self.set_visual(visual)
             self.set_app_paintable(True)
         css = Gtk.CssProvider()
-        css.load_from_data(b"window, box, image { background-color: rgba(0,0,0,0); }")
+        css.load_from_data(b"""
+            window, box, image, overlay { background-color: rgba(0,0,0,0); }
+            button.cal-nav { background-image: none; background-color: rgba(20,20,28,0.78);
+                             color: #ffffff; border: 2px solid rgba(255,255,255,0.6);
+                             border-radius: 24px; padding: 6px 16px; margin: 10px;
+                             font-size: 22px; font-weight: bold; box-shadow: none; }
+            button.cal-nav:hover { background-color: rgba(245,170,0,0.95); color: #000000; }
+        """)
         Gtk.StyleContext.add_provider_for_screen(self.get_screen(), css,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         from gi.repository import Gdk
@@ -126,21 +143,51 @@ class Viewer(Gtk.Window):
         files = [(m, f) for m, f in pictures(self.folder) if os.path.exists(f)]
         state = [today] + [(f, os.path.getmtime(f)) for _, f in files]
         if state != self.seen:                  # new pictures, or a new day to highlight
-            self.seen, self.pix = state, []
+            self.seen, self.all = state, []
             for m, f in files:
                 try:
-                    self.pix.append(with_today(f, m, today))
+                    self.all.append(with_today(f, m, today))
                 except (OSError, GLib.Error):
                     pass
-            for child in self.box.get_children():
-                self.box.remove(child)
-            self.images = [Gtk.Image() for _ in self.pix]
-            for im in self.images or [self.note]:
-                self.box.pack_start(im, True, True, 0)
-            self.box.show_all()
-            self.size = None
-            self.fit()
+            self.layout()
+        elif self.offset and GLib.get_monotonic_time() / 1e6 - self.moved > BACK_AFTER:
+            self.scroll(-self.offset)
         return True
+
+    def layout(self):
+        """Show months offset..offset+1, with the scroll buttons over them."""
+        self.offset = max(0, min(self.offset, len(self.all) - SHOWN))
+        self.pix = self.all[self.offset:self.offset + SHOWN]
+        for child in self.box.get_children():
+            self.box.remove(child)
+        self.images = []
+        for k, pb in enumerate(self.pix):
+            ov, im = Gtk.Overlay(), Gtk.Image()
+            ov.add(im)
+            self.images.append(im)
+            if k == 0 and self.offset > 0:
+                ov.add_overlay(self.nav("◀  This month", -self.offset, Gtk.Align.START))
+            if k == len(self.pix) - 1 and self.offset + SHOWN < len(self.all):
+                ov.add_overlay(self.nav("▶", 1, Gtk.Align.END))
+            self.box.pack_start(ov, True, True, 0)
+        if not self.pix:
+            self.box.pack_start(self.note, True, True, 0)
+        self.box.show_all()
+        self.size = None
+        self.fit()
+
+    def nav(self, text, step, side):
+        b = Gtk.Button(label=text)
+        b.get_style_context().add_class("cal-nav")
+        b.set_halign(side)
+        b.set_valign(Gtk.Align.CENTER if step > 0 else Gtk.Align.START)
+        b.connect("clicked", lambda _b: self.scroll(step))
+        return b
+
+    def scroll(self, step):
+        self.offset += step
+        self.moved = GLib.get_monotonic_time() / 1e6
+        self.layout()
 
     def resized(self, _w, _alloc):
         GLib.idle_add(self.fit)
