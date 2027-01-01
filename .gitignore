@@ -5,3 +5,6 @@ __pycache__/
 # local notes with network details; not published
 SYSTEM.md
 .omdb_api_key
+
+# where wayward is (address, key path); see vrbo_calendar.ini.example
+vrbo_calendar.ini

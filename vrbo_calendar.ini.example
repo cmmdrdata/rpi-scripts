@@ -1,0 +1,5 @@
+# Copy to vrbo_calendar.ini next to vrbo_calendar.py (on the Pi: ~/bin/vrbo_calendar.ini).
+# vrbo_calendar.ini is in .gitignore: it says where wayward is.
+[wayward]
+host = dbbackup@WAYWARD_ADDRESS
+key = ~/.ssh/WAYWARD_RESTRICTED_KEY
