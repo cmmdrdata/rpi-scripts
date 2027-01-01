@@ -32,7 +32,6 @@ CELLS = os.path.join(DATA, "cells.json")
 DESKTOP = os.path.expanduser("~/Desktop")
 DPI = 160
 PAD = 20
-TODAY_FILL = (255, 230, 0, 165)        # bright yellow over today's square
 TODAY_RING = (230, 0, 60, 255)         # thick red ring round it, edged in white
 PAST_FILL = (90, 90, 90, 150)          # see-through grey over months that are over
 TODAY_EDGE = (245, 170, 0, 255)
@@ -136,8 +135,6 @@ def run_viewer():
             d.rectangle((x0, y0 - 2 * row - 2, x1, y1), fill=PAST_FILL)
         if box:
             x0, y0, x1, y1 = box
-            d.rectangle(box, fill=TODAY_FILL)
-            d.rectangle(box, outline=TODAY_EDGE, width=4)
             # a red ring well outside the square, so today stands out at a glance
             px, py = (x1 - x0) * 0.45 + 10, (y1 - y0) * 0.7 + 10
             ring = (x0 - px, y0 - py, x1 + px, y1 + py)
@@ -194,7 +191,7 @@ def run_viewer():
             sc = min(w / self.pb.get_width(), h / self.pb.get_height())
             self.image.set_from_pixbuf(self.pb.scale_simple(max(int(self.pb.get_width() * sc), 1),
                                                             max(int(self.pb.get_height() * sc), 1),
-                                                            GdkPixbuf.InterpType.BILINEAR))
+                                                            GdkPixbuf.InterpType.HYPER))
             return False
 
         def drag(self, _w, ev):

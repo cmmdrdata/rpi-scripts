@@ -213,7 +213,7 @@ class Viewer(Gtk.Window):
             sc = min(slot / pb.get_width(), h / pb.get_height())
             im.set_from_pixbuf(pb.scale_simple(max(int(pb.get_width() * sc), 1),
                                                max(int(pb.get_height() * sc), 1),
-                                               GdkPixbuf.InterpType.BILINEAR))
+                                               GdkPixbuf.InterpType.HYPER))
         if self.back is not None and self.pix:
             ph = self.pix[0].get_height() * min(slot / self.pix[0].get_width(), h / self.pix[0].get_height())
             bh = self.back.get_preferred_height()[1] + 20               # its height plus margins
