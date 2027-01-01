@@ -23,9 +23,9 @@ on their "# Video:" line) is no longer in the folder. If more than 50 look orpha
 drive is half-mounted), it removes none and says so. --no-cleanup skips this step;
 --dry-run only lists them. Removals are listed in ~/orphans_removed.txt.
 
---filmographies stores, for the top-billed actors of every matched movie, the other films
-they were in (from TMDb), so Popcorn Pi can list them under the actor even when they aren't
-in the library. One file, ~/.cache/find_actors/filmographies.json; each movie's cast and each
+--filmographies stores, for the top-billed actors and the directors of every matched movie,
+the other films they were in or directed (from TMDb), so Popcorn Pi can list them under the
+person even when they aren't in the library. One file, ~/.cache/find_actors/filmographies.json; each movie's cast and each
 actor's films are refreshed after REFRESH_DAYS days. The cast files aren't changed. It also
 saves those actors' TMDb photos (185 px wide) as ~/.cache/find_actors/photos/<person id>.jpg;
 --no-photos skips that.
@@ -606,6 +606,20 @@ def person_films(cr):
     return out
 
 
+def person_directed(cr):
+    """[[movie id, title, year or None], ...] - films they directed, newest first."""
+    out, seen = [], set()
+    for c in (cr or {}).get("crew") or []:
+        mid, title = c.get("id"), (c.get("title") or "").strip()
+        if c.get("job") != "Director" or not mid or not title or mid in seen:
+            continue
+        seen.add(mid)
+        y = (c.get("release_date") or "")[:4]
+        out.append([mid, title, int(y) if y.isdigit() else None])
+    out.sort(key=lambda x: -(x[2] or 0))
+    return out
+
+
 def download_photos(f, want):
     """Save each wanted actor's TMDb photo once, as PHOTOS/<person id>.jpg."""
     os.makedirs(PHOTOS, exist_ok=True)
@@ -649,8 +663,10 @@ def filmographies(db, root, top, dry_run, limit, photos=True):
     def budget():
         return not limit or fetched < limit
 
-    # 1. each library movie's top-billed cast, with TMDb person ids
-    todo = [i for i in sorted(ids) if f["movies"].get(i, {}).get("t", 0) < old]
+    # 1. each library movie's top-billed cast and directors, with TMDb person ids
+    # (movies stored before directors were added are fetched again)
+    todo = [i for i in sorted(ids) if f["movies"].get(i, {}).get("t", 0) < old
+            or "directors" not in f["movies"][i]]
     log("movie casts to fetch: %d" % len(todo))
     for n, mid in enumerate(todo, 1):
         if not budget():
@@ -667,18 +683,27 @@ def filmographies(db, root, top, dry_run, limit, photos=True):
         fetched += 1
         cast = sorted((cr or {}).get("cast") or [], key=lambda c: c.get("order", 999))
         f["movies"][mid] = {"t": int(now), "people": [[c["id"], c.get("name") or ""]
-                                                      for c in cast[:top] if c.get("id")]}
+                                                      for c in cast[:top] if c.get("id")],
+                            "directors": [[c["id"], c.get("name") or ""]
+                                          for c in (cr or {}).get("crew") or []
+                                          if c.get("job") == "Director" and c.get("id")]}
         if n % 100 == 0:
             save_filmo(f)
             log("  %d/%d movie casts" % (n, len(todo)))
 
-    # 2. each of those actors' films
-    want = {}
+    # 2. each of those people's films (acted in; and directed, for the directors)
+    want, dirs = {}, set()
     for mid in ids:
-        for pid, name in f["movies"].get(mid, {}).get("people", []):
+        mv = f["movies"].get(mid, {})
+        for pid, name in mv.get("people", []):
             want[str(pid)] = name
-    todo = [p for p in sorted(want, key=int) if f["people"].get(p, {}).get("t", 0) < old]
-    log("actors: %d; filmographies to fetch: %d" % (len(want), len(todo)))
+        for pid, name in mv.get("directors", []):
+            want.setdefault(str(pid), name)
+            dirs.add(str(pid))
+    todo = [p for p in sorted(want, key=int) if f["people"].get(p, {}).get("t", 0) < old
+            or (p in dirs and "directed" not in f["people"][p])]
+    log("actors and directors: %d (%d directors); filmographies to fetch: %d"
+        % (len(want), len(dirs), len(todo)))
     for n, pid in enumerate(todo, 1):
         if not budget() or errors:
             break
@@ -693,7 +718,8 @@ def filmographies(db, root, top, dry_run, limit, photos=True):
             break
         fetched += 1
         f["people"][pid] = {"t": int(now), "name": want[pid], "photo": info.get("profile_path"),
-                            "films": person_films(info.get("movie_credits"))}
+                            "films": person_films(info.get("movie_credits")),
+                            "directed": person_directed(info.get("movie_credits"))}
         if n % 200 == 0:
             save_filmo(f)
             log("  %d/%d filmographies" % (n, len(todo)))
