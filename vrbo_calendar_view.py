@@ -69,6 +69,28 @@ def grid_lines(im, horizontal):
     return [sum(run) / len(run) for run in lines]
 
 
+def regular(found, count, size):
+    """count evenly spaced grid lines from the ones found: at a small size the outermost
+    lines are soft and get missed, so the rest are extended by the spacing (to the far
+    end, where the picture's tight crop puts the grid's last line)."""
+    if len(found) < 2:
+        return found
+    diffs = [b - a for a, b in zip(found, found[1:])]
+    med = sorted(diffs)[len(diffs) // 2]
+    pitch = sum(d for d in diffs if abs(d - med) < 0.15 * med) / max(1, sum(abs(d - med) < 0.15 * med for d in diffs))
+    best = []                               # the longest run of lines one pitch apart:
+    for k in range(len(found)):             # drops a bar's soft edge taken for a line
+        run = [found[k]]
+        for v in found[k + 1:]:
+            if abs(v - run[-1] - pitch) < 0.15 * pitch:
+                run.append(v)
+        best = max(best, run, key=len)
+    end = best[-1]
+    while end + pitch <= size + 2:
+        end += pitch
+    return [end - i * pitch for i in range(count - 1, -1, -1)]
+
+
 def with_today(path, month, today):
     """(pixbuf, first_week): the picture, today's square highlighted if today is in this
     month, and the middle of its first week's row as a fraction of the picture's height."""
@@ -76,13 +98,12 @@ def with_today(path, month, today):
     weeks = calendar.Calendar(firstweekday=6).monthdayscalendar(month.year, month.month)
     rows = grid_lines(im, True)
     if len(rows) >= 2 and len(rows) != len(weeks) + 1:
-        # an extra line (a bar's soft edge) or a missed one: the weeks are evenly spaced
-        # between the grid's top and bottom lines
-        top, bottom = rows[0], rows[-1]
-        rows = [top + i * (bottom - top) / len(weeks) for i in range(len(weeks) + 1)]
+        rows = regular(rows, len(weeks) + 1, im.height)
     first_week = (rows[0] + rows[1]) / 2 / im.height if len(rows) >= 2 else 0.2
     if (month.year, month.month) == (today.year, today.month):
         cols = grid_lines(im, False)
+        if len(cols) != 8:
+            cols = regular(cols, 8, im.width)
         if len(cols) == 8 and len(rows) == len(weeks) + 1:      # grid found as expected
             r = next(i for i, wk in enumerate(weeks) if today.day in wk)
             c = weeks[r].index(today.day)
@@ -90,7 +111,7 @@ def with_today(path, month, today):
             over = Image.new("RGBA", im.size, (0, 0, 0, 0))
             d = ImageDraw.Draw(over)
             d.rectangle(box, fill=TODAY_FILL)
-            d.rectangle(box, outline=TODAY_EDGE, width=12)
+            d.rectangle(box, outline=TODAY_EDGE, width=max(3, round(12 * im.width / 2170)))
             im = Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
     w, h = im.size
     return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(im.tobytes()),
